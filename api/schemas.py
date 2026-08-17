@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 
 class Time(BaseModel):
-    """Identificacao de um clube."""
+    """Identificacao de um clube, com a casa dele."""
 
     team_id: int
     team_nome: str
@@ -23,6 +23,11 @@ class Time(BaseModel):
     estadio: str | None = None
     capacidade: int | None = None
     logo_url: str | None = None
+    estadio_imagem: str | None = Field(
+        default=None,
+        description="Foto aerea do estadio. Vem do proprio /teams e existe para "
+        "151 dos 153 clubes da base — nao custou requisicao extra.",
+    )
 
 
 class TemporadaDoTime(BaseModel):
@@ -564,6 +569,85 @@ class Competicao(BaseModel):
     cobertura_evento_pct: float | None = None
 
 
+class DesempenhoPorMando(BaseModel):
+    """Campanha como mandante ou como visitante.
+
+    NAO depende da extracao por partida: sai do placar, entao vale para
+    qualquer clube da base sem ressalva de amostra.
+    """
+
+    league_id: int
+    league_nome: str
+    season: int
+    mando: str = Field(description="casa ou fora")
+    jogos: int
+    vitorias: int
+    empates: int
+    derrotas: int
+    gols_pro: int
+    gols_contra: int
+    saldo: int
+    gols_por_jogo: float | None = None
+    gols_sofridos_por_jogo: float | None = None
+    pontos: int
+    aproveitamento_pct: float
+    jogos_sem_sofrer_gol: int
+    jogos_sem_marcar: int
+    primeiro_jogo: date
+    ultimo_jogo: date
+
+
+class IntervaloFinal(BaseModel):
+    """Uma linha da matriz intervalo x resultado final.
+
+    Tres linhas por competicao-temporada (vencendo, empatando, perdendo) e o
+    desfecho nas colunas. Tambem nao depende da extracao por partida.
+    """
+
+    league_id: int
+    league_nome: str
+    season: int
+    situacao_1t: str = Field(description="vencendo, empatando ou perdendo")
+    ordem_situacao: int
+    jogos: int
+    vitorias: int
+    empates: int
+    derrotas: int
+    pontos: int
+    aproveitamento_pct: float
+    pontos_se_acabasse_no_1t: int = Field(
+        description="O que essa situacao daria se o jogo terminasse no intervalo"
+    )
+
+
+class PrimeiroGol(BaseModel):
+    """Desempenho conforme quem abriu o placar.
+
+    COBERTURA PARCIAL e severa: saber quem marcou primeiro exige o lance a
+    lance, que so existe para os jogos alcancados pela extracao por partida.
+    Diferente de mando e intervalo, esta leitura nao vale para todo clube.
+    """
+
+    league_id: int
+    league_nome: str
+    season: int
+    situacao: str = Field(
+        description="marcou primeiro, sofreu primeiro ou sem gol na partida"
+    )
+    ordem_situacao: int
+    jogos: int
+    vitorias: int
+    empates: int
+    derrotas: int
+    pontos: int
+    aproveitamento_pct: float
+    minuto_medio: float | None = Field(
+        default=None, description="Nulo quando nao houve gol na partida"
+    )
+    gols_pro: int
+    gols_contra: int
+
+
 class Destaque(BaseModel):
     """Um fato que vale manchete: recorde, goleada, artilheiro.
 
@@ -623,6 +707,10 @@ class Transferencia(BaseModel):
     A janela deste dado e DIFERENTE do resto do projeto: vai ate 2026, enquanto
     os jogos param em 2024 por limitacao do plano. E o unico dado daqui que
     alcanca o presente.
+
+    Escudos e foto nao custaram requisicao: os escudos vinham no payload e eram
+    descartados, e a foto segue o padrao de id da API-Football. Ambos podem
+    falhar para um jogador ou outro — a tela cai num placeholder.
     """
 
     player_id: int
@@ -633,8 +721,11 @@ class Transferencia(BaseModel):
     sentido: str | None = Field(default=None, description="chegou ou saiu")
     team_origem_id: int | None = None
     team_origem: str | None = None
+    team_origem_logo: str | None = None
     team_destino_id: int | None = None
     team_destino: str | None = None
+    team_destino_logo: str | None = None
+    foto_url: str | None = None
 
 
 class LinhaClassificacao(BaseModel):

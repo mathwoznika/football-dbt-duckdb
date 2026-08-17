@@ -233,6 +233,35 @@ exceção conhecida é `duelos`, nulo em 5,5% de quem jogou 60+ minutos: ali é
 mesmo "não registrado", e o efeito de tratar como zero é subestimar, nunca
 inventar.
 
+**A cobertura de transferências da fonte tem buracos, e não é defasagem.** O
+SofaScore mostra Wallisson Luiz saindo do Coritiba em 31/07/2026 por 510K €; nós
+não temos essa linha. A investigação descartou as hipóteses fáceis: extraímos em
+10/08, dez dias *depois* do movimento, e a transferência mais recente que a API
+nos deu para o clube é de 30/07 — não há **nada** em 31/07 no payload.
+
+Batemos com o SofaScore em todos os outros movimentos do período (Willian
+Oliveira, Thalisson, Geovane Meurer, Brian Ocampo). Só esse falta, e o retorno
+de empréstimo do Iury Castilho em 30/07 também. **É lacuna do provedor**, não
+do nosso pipeline — a API-Football e o SofaScore usam fontes diferentes.
+
+Registrado porque parece bug e não é: alguém vai reinvestigar achando que a
+extração ficou velha.
+
+**Imagem de estádio não é confiável.** O `venue.image` vem no payload e existe
+para 151 dos 153 clubes, mas a fonte **troca fotos**. `venues/11531.png` é
+anunciada como Neo Química Arena e entrega o Maracanã. Numa amostra de 30
+clubes, comparando hashes, dois grupos de estádios diferentes compartilhavam a
+mesma imagem — cerca de 1 em 10 errada.
+
+Fluminense e Flamengo dividirem a foto do Maracanã é correto; o Corinthians
+apontar para ela não é. Por isso a foto ficou como **miniatura de 220px** ao
+lado do nome, e não como fundo do cabeçalho: em destaque seria uma afirmação
+falsa, em miniatura é ambiente. O nome, a cidade e a capacidade — esses sim
+confiáveis — é que são o conteúdo.
+
+Havia também um motivo aritmético: a imagem tem 600x450 e o cabeçalho chega a
+1.500px. Ampliar 2,5 vezes embaça, e nenhum ajuste de CSS resolve.
+
 **O mesmo `player_id` vem com grafias diferentes entre partidas.** "Nathan" e
 "Nathan Mendes", "Baralhas" e "Gabriel Baralhas", "Daniel" e "Danielzinho" — são
 36 jogadores na base. O id é estável; o nome não.
@@ -543,17 +572,22 @@ o mesmo item em dois lugares, o de baixo é o antigo.
 tem, Postgres servindo, docker-compose de pé e Dagster orquestrando. O que
 sobrou depende de dinheiro ou é escolha de produto.
 
-1. **Retomar o ML** — bloqueado por volume, e **só o plano pago resolve**.
+1. **Tela de status atual** — pedido explícito, e uma das mais importantes
+   quando a API for paga. Mostra jogo ao vivo, próxima partida e situação na
+   tabela em tempo real. Depende de endpoints que hoje não extraímos
+   (`fixtures?live`, `fixtures?next`) e da janela de temporadas do plano pago,
+   já que o Free para em 2024.
+2. **Retomar o ML** — bloqueado por volume, e **só o plano pago resolve**.
    Atenção a um erro que esteve escrito aqui: a versão anterior dizia "plano Pro
    *e/ou* onda 3 completa". A segunda condição nunca valeu. A onda 3 sempre
    cobriu apenas os jogos do Coritiba, então fechá-la deixa a estatística
    disponível em 6,8% das linhas do `gold_features_partida` — 10% mesmo no
    recorte de Série A. Feature presente em um décimo das linhas não treina nada.
-2. **Escopo maior na extração** — Libertadores, Sul-Americana, Série C, mais
+3. **Escopo maior na extração** — Libertadores, Sul-Americana, Série C, mais
    temporadas. O `extrair.py` já está preparado (ver *O escopo é declarativo*);
    o que falta é cota. Rode o `--diagnostico` assim que as competições novas
    entrarem: cada uma revelou uma particularidade própria até agora.
-3. **Produto.** A lacuna mais visível é **comparar dois clubes lado a lado** —
+4. **Produto.** A lacuna mais visível é **comparar dois clubes lado a lado** —
    usa a largura da base, então vale para os 153 times sem ressalva de amostra.
    Depois disso, o que sobra no gold sem consumidor são colunas soltas
    (`comentario` do evento, `tipo_bruto` da transferência, `interceptacoes`),

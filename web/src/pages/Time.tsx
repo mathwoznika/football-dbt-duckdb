@@ -100,7 +100,17 @@ export default function TimePage() {
   // if roda em umas renderizacoes e nao em outras, e o React perde a conta de
   // qual estado pertence a qual hook.
   const elencoLimitado = useLimiteDeLinhas(elenco, 10);
-  const transferenciasLimitadas = useLimiteDeLinhas(transferencias, 10);
+  // Uma lista por sentido, cada uma com o proprio limite de linhas: as colunas
+  // costumam ter tamanhos bem diferentes, e um limite compartilhado cortaria a
+  // maior por causa da menor.
+  const chegadas = useLimiteDeLinhas(
+    (transferencias ?? []).filter((t) => t.sentido === "chegou"),
+    8,
+  );
+  const saidas = useLimiteDeLinhas(
+    (transferencias ?? []).filter((t) => t.sentido === "saiu"),
+    8,
+  );
   const confrontosLimitados = useLimiteDeLinhas(confrontos, 10);
 
   if (erroTime) {
@@ -176,18 +186,27 @@ export default function TimePage() {
   return (
     <>
       {/* ------------------------------------------------ cabecalho */}
+      {/*
+        A FOTO DEIXOU DE SER FUNDO DE LARGURA TOTAL, por dois motivos medidos.
+        A imagem da API tem 600x450: num cartao de ate 1.500px ela era ampliada
+        2,5 vezes e ficava embacada — problema de aritmetica, nao de CSS.
+        E a fonte erra: `venues/11531.png` e anunciada como Neo Quimica Arena e
+        entrega uma foto do Maracana. Numa amostra de 30 clubes, dois grupos de
+        estadios diferentes compartilhavam a mesma imagem.
+
+        Em miniatura os dois problemas encolhem: 220px sobre um original de 600
+        fica nitido, e a foto passa a ser ambiente ao lado do texto em vez de
+        afirmacao em destaque. O nome, a cidade e a capacidade — que sao
+        confiaveis — continuam sendo o conteudo.
+      */}
       <div className="cartao">
         <div className="linha">
           {time?.logo_url && <img className="escudo" src={time.logo_url} alt="" />}
           <div>
             <h1 style={{ margin: 0, fontSize: "1.6rem" }}>{time?.team_nome}</h1>
-            <div className="discreto">
-              {[time?.cidade, time?.estadio].filter(Boolean).join(" · ")}
-              {time?.capacidade
-                ? ` · ${time.capacidade.toLocaleString("pt-BR")} lugares`
-                : ""}
-              {time?.fundacao ? ` · fundado em ${time.fundacao}` : ""}
-            </div>
+            {time?.fundacao && (
+              <div className="discreto">fundado em {time.fundacao}</div>
+            )}
           </div>
           <div className="linha" style={{ marginLeft: "auto", gap: "0.5rem" }}>
             {season && leagueId && (
@@ -200,6 +219,35 @@ export default function TimePage() {
             </Link>
           </div>
         </div>
+
+        {time?.estadio && (
+          <div className="casa">
+            {time.estadio_imagem && (
+              <img
+                className="casa-foto"
+                src={time.estadio_imagem}
+                alt=""
+                width={220}
+                height={165}
+                loading="lazy"
+              />
+            )}
+            <div className="casa-texto">
+              <div className="casa-rotulo discreto">Casa</div>
+              <strong>{time.estadio}</strong>
+              <span className="discreto">
+                {[
+                  time.cidade,
+                  time.capacidade
+                    ? `${time.capacidade.toLocaleString("pt-BR")} lugares`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* ------------------------------------------- seletor + metricas */}
@@ -503,6 +551,15 @@ export default function TimePage() {
       </div>
 
       {/* ------------------------------------------ transferencias */}
+      {/*
+        DUAS COLUNAS, chegadas e partidas, em vez de uma tabela cronologica
+        unica. A tabela antiga ordenava tudo por data e usava uma seta para
+        indicar o sentido — o que obrigava a ler linha a linha para responder
+        "quem chegou nesta janela?", que e a pergunta mais comum.
+
+        Separar por sentido responde isso de relance, e o custo e zero: o
+        `sentido` ja vem calculado do mart.
+      */}
       {(transferencias?.length ?? 0) > 0 && (
         <details className="cartao">
           <summary>
@@ -514,41 +571,91 @@ export default function TimePage() {
             enquanto os jogos param em 2024 por limitação do plano da API. É o
             único dado do projeto que alcança o presente.
           </p>
-          <div className="tabela-wrap">
-            <table className="tabela-compacta">
-              <thead>
-                <tr>
-                  <th>Data</th>
-                  <th></th>
-                  <th>Jogador</th>
-                  <th>De</th>
-                  <th>Para</th>
-                  <th>Tipo</th>
-                  <th className="num">Valor</th>
-                </tr>
-              </thead>
-              <tbody>
-                {transferenciasLimitadas.visiveis.map((t) => (
-                  <tr key={`${t.player_id}-${t.data}-${t.team_destino_id}`}>
-                    <td className="discreto">{dataBr(t.data)}</td>
-                    <td>{t.sentido === "chegou" ? "↓" : "↑"}</td>
-                    <td>
-                      <Link to={`/jogadores/${t.player_id}`}>{t.jogador}</Link>
-                    </td>
-                    <td className="discreto">{t.team_origem ?? "—"}</td>
-                    <td className="discreto">{t.team_destino ?? "—"}</td>
-                    <td className="discreto">{t.tipo}</td>
-                    <td className="num">
-                      {t.valor_eur
-                        ? `€ ${(t.valor_eur / 1_000_000).toFixed(1)}M`
-                        : "—"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+
+          <div className="transferencias">
+            {[
+              { titulo: "Chegadas", lista: chegadas, classe: "entrada" },
+              { titulo: "Partidas", lista: saidas, classe: "saida" },
+            ].map(({ titulo, lista, classe }) => (
+              <div className="transf-coluna" key={titulo}>
+                <h3 className={`transf-titulo ${classe}`}>
+                  {titulo} <span>({lista.total})</span>
+                </h3>
+
+                {lista.visiveis.length === 0 ? (
+                  <p className="discreto">Nenhuma no período.</p>
+                ) : (
+                  lista.visiveis.map((t) => (
+                    <div
+                      className="transf-item"
+                      key={`${t.player_id}-${t.data}-${t.team_destino_id}-${t.team_origem_id}`}
+                    >
+                      {/* onError esconde a foto em vez de deixar o icone de
+                          imagem quebrada: ela e derivada do id e pode faltar */}
+                      {t.foto_url && (
+                        <img
+                          className="transf-foto"
+                          src={t.foto_url}
+                          alt=""
+                          loading="lazy"
+                          onError={(e) => {
+                            e.currentTarget.style.visibility = "hidden";
+                          }}
+                        />
+                      )}
+
+                      <div className="transf-nome">
+                        <Link to={`/jogadores/${t.player_id}`}>{t.jogador}</Link>
+                        <span className="discreto">
+                          {t.tipo}
+                          {t.valor_eur ? (
+                            <strong className="transf-valor">
+                              {" "}
+                              {t.valor_eur >= 1000000
+                                ? `${(t.valor_eur / 1000000).toFixed(1)}M €`
+                                : `${Math.round(t.valor_eur / 1000)}K €`}
+                            </strong>
+                          ) : (
+                            " —"
+                          )}
+                        </span>
+                      </div>
+
+                      <div className="transf-clube">
+                        {/* o clube mostrado e o OUTRO lado do movimento: de onde
+                            veio numa chegada, para onde foi numa saida */}
+                        {(classe === "entrada"
+                          ? t.team_origem_logo
+                          : t.team_destino_logo) && (
+                          <img
+                            src={
+                              classe === "entrada"
+                                ? t.team_origem_logo!
+                                : t.team_destino_logo!
+                            }
+                            alt={
+                              (classe === "entrada"
+                                ? t.team_origem
+                                : t.team_destino) ?? ""
+                            }
+                            title={
+                              (classe === "entrada"
+                                ? t.team_origem
+                                : t.team_destino) ?? ""
+                            }
+                            width={22}
+                            height={22}
+                          />
+                        )}
+                        <span className="discreto">{dataBr(t.data)}</span>
+                      </div>
+                    </div>
+                  ))
+                )}
+                {lista.controle}
+              </div>
+            ))}
           </div>
-          {transferenciasLimitadas.controle}
         </details>
       )}
 

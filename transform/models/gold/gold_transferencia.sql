@@ -24,6 +24,27 @@ with movimentacoes as (
 
 ),
 
+-- DATA SENTINELA. A fonte usa 1926-01-01 como "não sei quando foi" — o segundo
+-- registro mais antigo da base é de 2005, um vão de 79 anos que não é
+-- coincidência.
+--
+-- Isso importa por causa da regra de desempate logo abaixo: ela guarda a data
+-- MAIS ANTIGA, e a sentinela ganhava de qualquer data real. O Wallisson tinha
+-- a saída para o Moreirense registrada em 30/12/2025 e em 1926; o gold ficava
+-- com 1926, e o endpoint — que filtra por ano — descartava a linha. O jogador
+-- sumia da tela inteira, apesar de estar no raw.
+--
+-- Nulo e não a data errada: "não sabemos quando" é a verdade, e a tela mostra
+-- um traço em vez de inventar 1926.
+limpo as (
+
+    select
+        * exclude (data),
+        case when extract(year from data) >= 1950 then data end as data
+    from movimentacoes
+
+),
+
 -- Uma linha por (jogador, origem, destino), com a data mais antiga.
 deduplicado as (
 
@@ -35,12 +56,14 @@ deduplicado as (
         any_value(jogador)      as jogador,
         any_value(team_origem)  as team_origem,
         any_value(team_destino) as team_destino,
+        max(team_origem_logo)   as team_origem_logo,
+        max(team_destino_logo)  as team_destino_logo,
         any_value(team_id_consultado) as team_id_consultado,
         -- entre as repeticoes, a que traz valor e mais informativa que a que
         -- so diz "N/A"; max coloca as que comecam com € na frente
         max(tipo)               as tipo_bruto,
         count(*)                as registros_na_fonte
-    from movimentacoes
+    from limpo
     group by all
 
 )
@@ -53,7 +76,16 @@ select
     team_origem,
     team_destino_id,
     team_destino,
+    team_origem_logo,
+    team_destino_logo,
     team_id_consultado,
+
+    -- URL da foto pelo padrão de id da API-Football. NÃO vem no payload de
+    -- transferências, que só traz id e nome — é convenção da fonte, a mesma dos
+    -- escudos e das imagens de estádio. Testada em 25 jogadores da base, 25
+    -- responderam. Quem falhar cai no placeholder da tela.
+    'https://media.api-sports.io/football/players/' || player_id || '.png'
+        as foto_url,
 
     -- modalidade em portugues; quando o campo trazia valor, e transferencia paga
     case

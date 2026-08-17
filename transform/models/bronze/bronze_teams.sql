@@ -33,5 +33,11 @@ select
     item.venue.city     as cidade,
     item.venue.capacity as capacidade,
     item.venue.surface  as gramado,
+    -- Estes dois vinham no payload desde sempre e eram descartados aqui, o que
+    -- contrariava a regra de bronze fiel a fonte. A imagem e uma foto aerea
+    -- real do estadio (600x450) e existe para 151 dos 153 clubes da base —
+    -- nao custa requisicao nenhuma, ja estava em data/raw.
+    item.venue.image    as estadio_imagem,
+    item.venue.address  as endereco,
     extraido_em
 from itens

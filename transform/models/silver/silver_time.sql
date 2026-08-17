@@ -23,9 +23,17 @@ select
     logo_url,
     venue_id,
     estadio,
+    estadio_imagem,
+    endereco,
     cidade,
     capacidade,
     gramado,
     season as season_do_registro
 from times
-qualify row_number() over (partition by team_id order by season desc) = 1
+-- Desempate por season DESC e depois por league_id: o mesmo clube pode aparecer
+-- em duas competicoes na mesma temporada, e sem o segundo criterio a linha
+-- escolhida seria arbitraria — o mesmo problema de ordenacao sem desempate que
+-- ja mordeu a API.
+qualify row_number() over (
+    partition by team_id order by season desc, league_id
+) = 1

@@ -36,8 +36,12 @@ select
     movimento.type                   as tipo,
     movimento.teams."in".id          as team_destino_id,
     movimento.teams."in".name        as team_destino,
+    -- Os escudos vinham no payload e eram descartados, como aconteceu com a
+    -- imagem do estadio no bronze_teams. Bronze e fiel a fonte: se veio, guarda.
+    movimento.teams."in".logo        as team_destino_logo,
     movimento.teams."out".id         as team_origem_id,
     movimento.teams."out".name       as team_origem,
+    movimento.teams."out".logo       as team_origem_logo,
     team_id_consultado,
     extraido_em
 from movimentos

@@ -15,7 +15,7 @@ apifootball.py     cliente da API-Football: HTTP, rate limit, gravação do raw
 extrair.py         o que extrair (ligas, temporadas, escopo). É o arquivo editado
 data/raw/          JSON cru, imutável, um arquivo por resposta da API
 data/warehouse.duckdb   banco de trabalho do dbt
-transform/         projeto dbt (45 models, 12 testes singulares)
+transform/         projeto dbt (48 models, 13 testes singulares)
 api/               nossa API (FastAPI) — não confundir com apifootball.py
 web/               front (Vite + React + TypeScript, 9 páginas)
 sincronizar.py     copia o gold do DuckDB para o Postgres, que serve a API
@@ -99,6 +99,14 @@ para a tela pelo mesmo motivo: dividir o tamanho da tabela por 4 para achar o
 tamanho do quartil funciona em liga de 20 times e mente numa de 18 — o número
 tem que sair do mart, que sabe a resposta, e não de uma conta na renderização.
 
+**Um filtro por página, não por seção.** A competição escolhida vive na URL
+(`?comp=`) e todas as seções a respeitam. Nasceu de um problema real: três
+seções tinham `<select>` próprio — dois controlando a mesma variável — e as
+outras onze empilhavam as nove competições, deixando tabelas de 24 linhas.
+Seção que não consegue honrar o filtro (arbitragem agrega tudo por natureza,
+gráficos de faixa precisam de uma competição só) **diz isso na tela** em vez de
+ganhar controle próprio.
+
 **Rótulo de métrica nasce no glossário.** Nome de coluna e definição moram em
 `web/src/glossario.ts`, e a tela usa `<Termo k="...">` no cabeçalho e
 `<Glossario termos={[...]}>` na legenda. Escrever o rótulo direto no JSX volta
@@ -150,6 +158,15 @@ em vez de devolver a página 1; quem precisa de várias páginas declara
 `paginado=True` na `Tarefa`. Hoje nenhum endpoint do escopo pagina — o caso
 conhecido é `/players?league&season` no plano pago, com ~30 páginas por
 liga-temporada.
+
+**A fonte usa datas sentinela.** Transferência sem data conhecida vem com
+`1926-01-01` — o segundo registro mais antigo da base é de 2005, um vão de 79
+anos que denuncia o padrão. Isso é venenoso quando combinado com regra de
+desempate por data: o `gold_transferencia` guarda a data MAIS ANTIGA (porque a
+API regrava a mesma transferência em dias consecutivos), e a sentinela ganhava
+de qualquer data real. O registro ia para 1926, o endpoint filtrava por ano e o
+jogador sumia da tela apesar de estar no raw. Datas anteriores a 1950 viram
+nulo antes da deduplicação.
 
 **Palavras reservadas no payload.** `end`, `group`, `all`, `for`, `in`, `on` e
 `time` são nomes de campo na API e precisam de aspas no SQL.
@@ -247,14 +264,14 @@ Só volta a haver fila quando o escopo crescer — plano pago, mais temporadas o
 mais competições. O `extrair.py` já está preparado para isso: mexe-se em
 `PLANO` e `ESCOPO`, e o resto do arquivo não muda.
 
-**Pronto e no ar:** 45 models, 32 endpoints, 9 páginas, e a aplicação inteira
-sobe em container. Home com recordes e campeões, competições, clubes,
-jogadores, jogo com campinho posicionado, elenco em duas leituras (totais e por
-90 minutos), e análises com 11 seções em 4 abas.
+**Pronto e no ar:** 48 models, 35 endpoints, 9 páginas, tudo em container. Home
+com recordes e campeões, competições, clubes, jogadores, jogo com campinho
+posicionado, elenco em duas leituras, transferências em chegadas/partidas, e
+análises com 14 seções em 5 abas sob um filtro único de competição.
 
-**Infraestrutura fechada:** Postgres serve a API, DuckDB transforma, e o Dagster
-orquestra a corrente com 58 assets e agendamento diário às 6h. As 39 rotas
-respondem idênticas nos dois bancos — conferido pelo `verificar_bancos.py`.
+**Infraestrutura fechada:** Postgres serve a API, DuckDB transforma, Dagster
+orquestra com agendamento diário. As 39 rotas respondem idênticas nos dois
+bancos — conferido pelo `verificar_bancos.py`.
 
 **ML pausado**, e não por falta de esforço: ver a seção correspondente no
 `docs/contexto.md` antes de retomar. Atenção a um detalhe que já esteve errado

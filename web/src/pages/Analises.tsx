@@ -52,6 +52,7 @@ const COMPARACOES: {
  */
 const ABAS = [
   { id: "jogo", rotulo: "O jogo" },
+  { id: "contexto", rotulo: "Onde e contra quem" },
   { id: "ataque", rotulo: "Ataque e defesa" },
   { id: "disciplina", rotulo: "Disciplina" },
   { id: "elenco", rotulo: "Elenco e comissão" },
@@ -73,6 +74,13 @@ export default function Analises() {
   const { id } = useParams();
   const teamId = Number(id);
 
+  // A aba e a competicao vivem na URL: a leitura fica compartilhavel por link e
+  // o botao voltar anda entre recortes em vez de sair da pagina. Valor
+  // desconhecido cai no padrao, para um link antigo nunca render tela em branco.
+  const [params, setParams] = useSearchParams();
+  const pedida = params.get("aba");
+  const aba = ABAS.some((a) => a.id === pedida) ? pedida! : ABAS[0].id;
+
   const { dados: time } = useDados(() => api.time(teamId), [teamId]);
   const { dados: porTempo } = useDados(
     () => api.desempenhoPorTempo(teamId),
@@ -86,13 +94,50 @@ export default function Analises() {
     [teamId, minJogosArbitro],
   );
 
-  const [selecao, setSelecao] = useState("");
-  const chave =
-    selecao ||
-    (porTempo?.length ? `${porTempo[0].season}-${porTempo[0].league_id}` : "");
-  const [season, leagueId] = chave
-    ? chave.split("-").map(Number)
-    : [undefined, undefined];
+  // FILTRO ÚNICO DE COMPETIÇÃO, no topo da página.
+  //
+  // Antes cada seção decidia sozinha: três tinham `<select>` próprio (dois
+  // controlando a MESMA variável, duplicados na tela) e as outras onze
+  // empilhavam as nove competições-temporada. "Casa e fora" virava 18 linhas,
+  // "primeiro gol" virava 22 — e não havia regra, só a ordem em que cada seção
+  // foi escrita.
+  //
+  // Agora existe um estado, na URL, e toda seção o respeita. O padrão é a
+  // competição mais recente e não "todas": era o volume de linhas que
+  // incomodava, então a tela abre enxuta e comparar temporadas passa a ser uma
+  // escolha explícita.
+  const COMP_TODAS = "todas";
+  const competicoes = porTempo ?? [];
+  const compPedida = params.get("comp");
+  const compValida =
+    compPedida === COMP_TODAS ||
+    competicoes.some((t) => `${t.season}-${t.league_id}` === compPedida);
+  const comp = compValida
+    ? compPedida!
+    : competicoes.length
+      ? `${competicoes[0].season}-${competicoes[0].league_id}`
+      : COMP_TODAS;
+  const setComp = (valor: string) =>
+    setParams({ aba, comp: valor }, { replace: true });
+
+  const todasAsCompeticoes = comp === COMP_TODAS;
+  const [season, leagueId] = todasAsCompeticoes
+    ? [undefined, undefined]
+    : comp.split("-").map(Number);
+
+  /**
+   * Recorta uma lista pela competição escolhida.
+   *
+   * Com "todas" devolve tudo — e é aí que as tabelas ficam longas, o que passa a
+   * ser uma escolha de quem lê, não um acidente.
+   */
+  function noRecorte<T extends { season: number; league_id: number }>(
+    linhas: T[] | null | undefined,
+  ): T[] {
+    const lista = linhas ?? [];
+    if (todasAsCompeticoes) return lista;
+    return lista.filter((l) => l.season === season && l.league_id === leagueId);
+  }
 
   const { dados: periodos } = useDados(
     () =>
@@ -113,15 +158,10 @@ export default function Analises() {
     () => api.estatisticasDaTemporada(teamId),
     [teamId],
   );
-  const [selEstat, setSelEstat] = useState("");
-  const chaveEstat =
-    selEstat ||
-    (estatisticas?.length
-      ? `${estatisticas[0].season}-${estatisticas[0].league_id}`
-      : "");
-  const perfil = estatisticas?.find(
-    (e) => `${e.season}-${e.league_id}` === chaveEstat,
-  );
+  // O perfil tinha seletor proprio porque a estatistica nao existe para toda
+  // competicao — o Paranaense nunca aparece. Com o filtro unico isso virou um
+  // estado vazio explicativo em vez de uma lista de opcoes diferente das outras.
+  const perfil = noRecorte(estatisticas)[0];
 
   const [minJogosFormacao, setMinJogosFormacao] = useState(1);
   const { dados: formacoes } = useDados(
@@ -147,6 +187,10 @@ export default function Analises() {
     ...(cartoes ?? []).flatMap((c) => [c.tomados, c.provocados]),
   );
 
+  const { dados: mando } = useDados(() => api.mando(teamId), [teamId]);
+  const { dados: intervalo } = useDados(() => api.intervaloFinal(teamId), [teamId]);
+  const { dados: primeiroGol } = useDados(() => api.primeiroGol(teamId), [teamId]);
+
   const { dados: origem } = useDados(() => api.origemDosGols(teamId), [teamId]);
   const { dados: banco } = useDados(() => api.banco(teamId), [teamId]);
 
@@ -160,16 +204,24 @@ export default function Analises() {
     ...(periodos ?? []).flatMap((p) => [p.marcados, p.sofridos]),
   );
 
-  // A aba vive na URL: leitura compartilhavel por link e o botao voltar anda
-  // entre abas em vez de sair da pagina. Aba desconhecida cai na primeira, para
-  // um link antigo ou mal digitado nunca render tela em branco.
-  const [params, setParams] = useSearchParams();
-  const pedida = params.get("aba");
-  const aba = ABAS.some((a) => a.id === pedida) ? pedida! : ABAS[0].id;
-  const setAba = (id: string) => setParams({ aba: id }, { replace: true });
+  const setAba = (id: string) =>
+    setParams({ aba: id, comp }, { replace: true });
 
-  const formacoesLimitadas = useLimiteDeLinhas(formacoes, 10);
+  // A matriz mostra UMA competicao por vez, senao viram 27 linhas e some o
+  // formato de grade que a torna legivel. Reusa o seletor de "Momento dos gols".
+  const matriz = noRecorte(intervalo);
+
+  const formacoesLimitadas = useLimiteDeLinhas(noRecorte(formacoes), 10);
   const arbitrosLimitados = useLimiteDeLinhas(arbitros, 10);
+  const mandoLimitado = useLimiteDeLinhas(noRecorte(mando), 10);
+  const primeiroGolLimitado = useLimiteDeLinhas(noRecorte(primeiroGol), 9);
+
+  // Quantos jogos sustentam a leitura do primeiro gol. A extração por partida
+  // cobriu os jogos do clube em destaque, e todo adversário aparece só pelos
+  // jogos CONTRA ele — 47 dos 56 clubes do mart têm 4 partidas ou menos. Sem
+  // este número na tela, abrir outro clube mostraria percentuais de duas
+  // partidas com cara de análise de temporada.
+  const jogosPrimeiroGol = noRecorte(primeiroGol).reduce((t, g) => t + g.jogos, 0);
 
   return (
     <>
@@ -188,19 +240,36 @@ export default function Analises() {
         </div>
       </div>
 
-      <div className="abas" role="tablist">
-        {ABAS.map((a) => (
-          <button
-            key={a.id}
-            type="button"
-            role="tab"
-            aria-selected={aba === a.id}
-            className={`aba ${aba === a.id ? "ativa" : ""}`}
-            onClick={() => setAba(a.id)}
-          >
-            {a.rotulo}
-          </button>
-        ))}
+      <div className="barra-recorte">
+        <div className="abas" role="tablist">
+          {ABAS.map((a) => (
+            <button
+              key={a.id}
+              type="button"
+              role="tab"
+              aria-selected={aba === a.id}
+              className={`aba ${aba === a.id ? "ativa" : ""}`}
+              onClick={() => setAba(a.id)}
+            >
+              {a.rotulo}
+            </button>
+          ))}
+        </div>
+
+        <label className="recorte discreto">
+          Competição{" "}
+          <select value={comp} onChange={(e) => setComp(e.target.value)}>
+            {competicoes.map((t) => (
+              <option
+                key={`${t.season}-${t.league_id}`}
+                value={`${t.season}-${t.league_id}`}
+              >
+                {t.season} · {t.league_nome}
+              </option>
+            ))}
+            <option value={COMP_TODAS}>todas as temporadas</option>
+          </select>
+        </label>
       </div>
 
       {aba === "jogo" && (
@@ -234,7 +303,7 @@ export default function Analises() {
                 </tr>
               </thead>
               <tbody>
-                {porTempo?.map((t) => (
+                {noRecorte(porTempo).map((t) => (
                   <tr key={`${t.season}-${t.league_id}`}>
                     <td>{t.season}</td>
                     <td>{t.league_nome}</td>
@@ -279,16 +348,6 @@ export default function Analises() {
         <div className="cartao">
           <h2>Momento dos gols</h2>
           <div className="linha" style={{ marginBottom: "1rem" }}>
-            <select value={chave} onChange={(e) => setSelecao(e.target.value)}>
-              {porTempo?.map((t) => (
-                <option
-                  key={`${t.season}-${t.league_id}`}
-                  value={`${t.season}-${t.league_id}`}
-                >
-                  {t.season} · {t.league_nome}
-                </option>
-              ))}
-            </select>
             {tempo && (
               <span className="discreto">
                 {periodos?.[0]?.jogos_com_evento ?? 0} de {tempo.jogos} jogos com
@@ -299,8 +358,12 @@ export default function Analises() {
 
           {(periodos?.length ?? 0) === 0 ? (
             <p className="discreto" style={{ marginBottom: 0 }}>
-              Sem lances extraídos para esta competição ainda — a onda 3 está em
-              andamento.
+              {/* Somar as faixas de nove competicoes num grafico so juntaria
+                  adversarios de niveis diferentes, e a distribuicao deixaria de
+                  significar algo. Melhor pedir o recorte que fingir um total. */}
+              {todasAsCompeticoes
+                ? "Escolha uma competição no filtro acima para ver a distribuição."
+                : "Sem lances extraídos para esta competição."}
             </p>
           ) : (
             <>
@@ -346,24 +409,11 @@ export default function Analises() {
           <h2>Quando o cartão sai</h2>
           <p className="discreto">
             Faixas de 15 minutos, o mesmo eixo de <strong>Momento dos gols</strong>{" "}
-            — as duas leituras foram feitas para serem comparadas.
+            — as duas leituras foram feitas para serem comparadas, e ambas seguem
+            o filtro de competição no topo.
           </p>
 
-          {/* Seletor proprio, ligado ao mesmo estado do grafico de gols. As duas
-              seções vivem em abas diferentes agora, e uma aba que depende de um
-              controle invisivel noutra tela nao se sustenta. Como o estado e
-              compartilhado, mudar aqui muda la e vice-versa. */}
           <div className="linha" style={{ marginBottom: "1rem" }}>
-            <select value={chave} onChange={(e) => setSelecao(e.target.value)}>
-              {porTempo?.map((t) => (
-                <option
-                  key={`${t.season}-${t.league_id}`}
-                  value={`${t.season}-${t.league_id}`}
-                >
-                  {t.season} · {t.league_nome}
-                </option>
-              ))}
-            </select>
             {cartoes?.[0] && (
               <span className="discreto">
                 {cartoes[0].jogos_com_evento} jogos com lances extraídos
@@ -373,7 +423,9 @@ export default function Analises() {
 
           {(cartoes?.length ?? 0) === 0 ? (
             <p className="discreto" style={{ marginBottom: 0 }}>
-              Sem lances extraídos para esta competição ainda.
+              {todasAsCompeticoes
+                ? "Escolha uma competição no filtro acima para ver a distribuição."
+                : "Sem lances extraídos para esta competição."}
             </p>
           ) : (
             <>
@@ -461,7 +513,7 @@ export default function Analises() {
                     </tr>
                   </thead>
                   <tbody>
-                    {disciplina?.map((d) => (
+                    {noRecorte(disciplina).map((d) => (
                       <tr key={`${d.season}-${d.league_id}`}>
                         <td>{d.season}</td>
                         <td className="discreto">{d.league_nome}</td>
@@ -556,7 +608,7 @@ export default function Analises() {
                     </tr>
                   </thead>
                   <tbody>
-                    {origem?.map((o) => (
+                    {noRecorte(origem).map((o) => (
                       <tr key={`${o.season}-${o.league_id}`}>
                         <td>{o.season}</td>
                         <td className="discreto">{o.league_nome}</td>
@@ -636,32 +688,19 @@ export default function Analises() {
             quantos jogos saiu.
           </p>
 
-          {(estatisticas?.length ?? 0) === 0 ? (
+          {!perfil ? (
             <p className="discreto" style={{ marginBottom: 0 }}>
-              Nenhuma partida deste time teve estatística extraída ainda.
+              {todasAsCompeticoes
+                ? "Escolha uma competição no filtro acima: o perfil compara produzido e sofrido por jogo, e somar competições diferentes misturaria adversários de níveis distintos."
+                : "A fonte não tem estatística para esta competição. O Paranaense não tem nenhuma, e a Copa do Brasil tem parte."}
             </p>
           ) : (
             <>
               <div className="linha" style={{ marginBottom: "1rem" }}>
-                <select
-                  value={chaveEstat}
-                  onChange={(e) => setSelEstat(e.target.value)}
-                >
-                  {estatisticas?.map((e) => (
-                    <option
-                      key={`${e.season}-${e.league_id}`}
-                      value={`${e.season}-${e.league_id}`}
-                    >
-                      {e.season} · {e.league_nome}
-                    </option>
-                  ))}
-                </select>
-                {perfil && (
-                  <span className="discreto">
-                    {perfil.jogos_com_estatistica} de {perfil.jogos_na_competicao}{" "}
-                    jogos com estatística ({perfil.cobertura_pct}%)
-                  </span>
-                )}
+                <span className="discreto">
+                  {perfil.jogos_com_estatistica} de {perfil.jogos_na_competicao}{" "}
+                  jogos com estatística ({perfil.cobertura_pct}%)
+                </span>
               </div>
 
               {perfil && (
@@ -753,6 +792,247 @@ export default function Analises() {
 
       {aba === "jogo" && (
         <>
+        {/* --------------------------------- intervalo x resultado final */}
+        <div className="cartao">
+          <h2>Como estava no intervalo, como terminou</h2>
+          <p className="discreto">
+            A seção acima soma o efeito do segundo tempo; esta abre por situação.
+            Cobre <strong>todos os jogos</strong> — o placar do intervalo vem no
+            próprio calendário.
+          </p>
+
+          {matriz.length === 0 ? (
+            <p className="discreto" style={{ marginBottom: 0 }}>
+              Sem jogos com placar de intervalo nesta competição.
+            </p>
+          ) : (
+            <>
+              <div className="tabela-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>No intervalo</th>
+                      <th className="num">J</th>
+                      <th className="num">Venceu</th>
+                      <th className="num">Empatou</th>
+                      <th className="num">Perdeu</th>
+                      <th className="num"><Termo k="aproveitamento" /></th>
+                      <th className="num"><Termo k="pontos_se_1t" /></th>
+                      <th className="num">Dif.</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {matriz.map((m) => (
+                      <tr key={m.situacao_1t}>
+                        <td>
+                          <span className="faixa">{m.situacao_1t}</span>
+                        </td>
+                        <td className="num discreto">{m.jogos}</td>
+                        {/* a célula do desfecho igual à situação é a "manutenção";
+                            as outras duas são o que mudou depois do intervalo */}
+                        <td className="num">
+                          <strong>{m.vitorias}</strong>
+                        </td>
+                        <td className="num">{m.empates}</td>
+                        <td className="num">{m.derrotas}</td>
+                        <td className="num">
+                          <span
+                            className={`nota ${m.aproveitamento_pct >= 50 ? "boa" : m.aproveitamento_pct < 33 ? "ruim" : ""}`}
+                          >
+                            {m.aproveitamento_pct}%
+                          </span>
+                        </td>
+                        <td className="num discreto">
+                          {m.pontos_se_acabasse_no_1t}
+                        </td>
+                        <td className="num">
+                          <span
+                            className={`nota ${m.pontos - m.pontos_se_acabasse_no_1t < 0 ? "ruim" : m.pontos - m.pontos_se_acabasse_no_1t > 0 ? "boa" : ""}`}
+                          >
+                            {m.pontos - m.pontos_se_acabasse_no_1t > 0 ? "+" : ""}
+                            {m.pontos - m.pontos_se_acabasse_no_1t}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <p className="discreto" style={{ marginBottom: 0 }}>
+                A coluna <strong>Dif.</strong> é o que o segundo tempo deu ou
+                tirou naquela situação: positivo significa pontos conquistados
+                depois do intervalo, negativo significa pontos devolvidos.
+              </p>
+              <Glossario termos={["pontos_se_1t", "aproveitamento"]} />
+            </>
+          )}
+        </div>
+
+        {/* ------------------------------------ impacto do primeiro gol */}
+        <div className="cartao">
+          <h2>O peso de abrir o placar</h2>
+
+          <div className="aviso">
+            {jogosPrimeiroGol > 0 && jogosPrimeiroGol < 20 ? (
+              <>
+                <strong>
+                  Amostra de {jogosPrimeiroGol}{" "}
+                  {jogosPrimeiroGol === 1 ? "jogo" : "jogos"} — não tire
+                  conclusão daqui.
+                </strong>{" "}
+                A extração lance a lance foi feita para outro clube, e este
+                aparece apenas pelas partidas em que os dois se enfrentaram. Os
+                percentuais abaixo são aritmeticamente corretos e não descrevem
+                uma temporada.
+              </>
+            ) : (
+              <>
+                <strong>
+                  Esta é a única análise desta aba que não cobre a base inteira.
+                </strong>{" "}
+                Saber quem marcou primeiro exige o lance a lance da partida, que
+                só existe para os jogos já detalhados — o placar do intervalo não
+                serve, porque 2 a 1 não diz quem abriu.
+              </>
+            )}
+          </div>
+
+          {(primeiroGol?.length ?? 0) === 0 ? (
+            <p className="discreto" style={{ margin: "1rem 0 0" }}>
+              Nenhum jogo deste time tem lance a lance extraído.
+            </p>
+          ) : (
+            <>
+              <div className="tabela-wrap" style={{ marginTop: "1rem" }}>
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Temporada</th>
+                      <th>Competição</th>
+                      <th>Situação</th>
+                      <th className="num">J</th>
+                      <th className="num">V</th>
+                      <th className="num">E</th>
+                      <th className="num">D</th>
+                      <th className="num"><Termo k="aproveitamento" /></th>
+                      <th className="num">Minuto médio</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {primeiroGolLimitado.visiveis.map((g) => (
+                      <tr key={`${g.season}-${g.league_id}-${g.situacao}`}>
+                        <td>{g.season}</td>
+                        <td className="discreto">{g.league_nome}</td>
+                        <td>
+                          <span className="faixa">{g.situacao}</span>
+                        </td>
+                        <td className="num discreto">{g.jogos}</td>
+                        <td className="num">{g.vitorias}</td>
+                        <td className="num">{g.empates}</td>
+                        <td className="num">{g.derrotas}</td>
+                        <td className="num">
+                          <span
+                            className={`nota ${g.aproveitamento_pct >= 50 ? "boa" : g.aproveitamento_pct < 33 ? "ruim" : ""}`}
+                          >
+                            {g.aproveitamento_pct}%
+                          </span>
+                        </td>
+                        <td className="num discreto">
+                          {g.minuto_medio !== null ? `${g.minuto_medio}'` : "—"}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {primeiroGolLimitado.controle}
+              <Glossario termos={["jogos_analisados", "aproveitamento"]} />
+            </>
+          )}
+        </div>
+        </>
+      )}
+
+      {aba === "contexto" && (
+        <>
+        {/* ------------------------------------------- casa e fora */}
+        <div className="cartao">
+          <h2>Casa e fora</h2>
+          <p className="discreto">
+            A assimetria mais forte da base. Sai do placar e não da extração por
+            partida, então <strong>cobre todos os jogos</strong> — sem nenhuma
+            ressalva de amostra.
+          </p>
+
+          {(mando?.length ?? 0) === 0 ? (
+            <p className="discreto" style={{ marginBottom: 0 }}>
+              Sem jogos na base para este time.
+            </p>
+          ) : (
+            <>
+              <div className="tabela-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Temporada</th>
+                      <th>Competição</th>
+                      <th>Mando</th>
+                      <th className="num">J</th>
+                      <th className="num">V</th>
+                      <th className="num">E</th>
+                      <th className="num">D</th>
+                      <th className="num">Gols</th>
+                      <th className="num">Sem sofrer</th>
+                      <th className="num"><Termo k="aproveitamento" /></th>
+                      <th style={{ width: "16%" }}></th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {mandoLimitado.visiveis.map((m) => (
+                      <tr key={`${m.season}-${m.league_id}-${m.mando}`}>
+                        <td>{m.season}</td>
+                        <td className="discreto">{m.league_nome}</td>
+                        <td>
+                          <span className="faixa">{m.mando}</span>
+                        </td>
+                        <td className="num discreto">{m.jogos}</td>
+                        <td className="num">{m.vitorias}</td>
+                        <td className="num">{m.empates}</td>
+                        <td className="num">{m.derrotas}</td>
+                        <td className="num discreto">
+                          {m.gols_pro}:{m.gols_contra}
+                        </td>
+                        <td className="num discreto">{m.jogos_sem_sofrer_gol}</td>
+                        <td className="num">
+                          <span
+                            className={`nota ${m.aproveitamento_pct >= 50 ? "boa" : m.aproveitamento_pct < 33 ? "ruim" : ""}`}
+                          >
+                            {m.aproveitamento_pct}%
+                          </span>
+                        </td>
+                        <td>
+                          <div className="estat-barra">
+                            <div
+                              className="lado-casa"
+                              style={{ width: `${m.aproveitamento_pct}%` }}
+                            />
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {mandoLimitado.controle}
+              <Glossario termos={["aproveitamento", "saldo"]} />
+            </>
+          )}
+        </div>
+        </>
+      )}
+
+      {aba === "contexto" && (
+        <>
         {/* ------------------------------- contra cada faixa da tabela */}
         <div className="cartao">
           <h2>Contra cada faixa da tabela</h2>
@@ -770,7 +1050,7 @@ export default function Analises() {
               Sem competição de pontos corridos na base para este time.
             </p>
           ) : (
-            porCompeticao(forca ?? []).map(([chaveGrupo, faixas]) => (
+            porCompeticao(noRecorte(forca)).map(([chaveGrupo, faixas]) => (
               <div key={chaveGrupo} style={{ marginBottom: "1.4rem" }}>
                 <h3 style={{ margin: "0 0 0.6rem", fontSize: "0.95rem" }}>
                   {faixas[0].season} · {faixas[0].league_nome}{" "}
@@ -983,7 +1263,7 @@ export default function Analises() {
                     </tr>
                   </thead>
                   <tbody>
-                    {banco?.map((b) => (
+                    {noRecorte(banco).map((b) => (
                       <tr key={`${b.season}-${b.league_id}`}>
                         <td>{b.season}</td>
                         <td className="discreto">{b.league_nome}</td>
@@ -1147,7 +1427,7 @@ export default function Analises() {
                 </tr>
               </thead>
               <tbody>
-                {tecnicos?.map((t) => (
+                {noRecorte(tecnicos).map((t) => (
                   <tr key={`${t.coach_id}-${t.season}-${t.league_id}`}>
                     <td>
                       <strong>{t.tecnico}</strong>

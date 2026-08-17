@@ -428,6 +428,73 @@ models:
         description: Gols de quem estava entre os reservas e entrou durante o jogo.
         tests: [not_null]
 
+  - name: gold_mando
+    description: >
+      Desempenho como mandante e como visitante, uma linha por mando. Antes so
+      existiam `pontos_casa` e `pontos_fora` no gold_time_temporada; vitorias,
+      gols e aproveitamento separados nao estavam em lugar nenhum.
+
+      E a maior assimetria da base: o Coritiba soma 57,8% de aproveitamento em
+      casa contra 30,6% fora.
+
+      Nao depende da onda 3 — sai do placar, entao cobre os 1.746 jogos e os
+      153 times sem ressalva de amostra.
+    columns:
+      - name: time_id
+        tests: [not_null]
+      - name: mando
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['casa', 'fora']
+      - name: jogos
+        tests: [not_null]
+
+  - name: gold_intervalo_final
+    description: >
+      Como o jogo estava no intervalo contra como terminou — a matriz 3x3 que o
+      gold_desempenho_por_tempo respondia so pelas quatro pontas (viradas,
+      reacoes, vantagens empatadas e perdidas).
+
+      Cada situacao de intervalo e uma linha e o desfecho e coluna, entao a tela
+      desenha a grade direto. O que quatro colunas soltas escondiam fica obvio:
+      perder no intervalo praticamente decide o jogo (42 derrotas em 54), e
+      empatar no intervalo e quase sorteio.
+
+      Nao depende da onda 3: o placar do intervalo vem no proprio fixture.
+    columns:
+      - name: time_id
+        tests: [not_null]
+      - name: situacao_1t
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['vencendo', 'empatando', 'perdendo']
+      - name: jogos
+        tests: [not_null]
+
+  - name: gold_primeiro_gol
+    description: >
+      O que sair na frente vale. Marcando primeiro o Coritiba tem 74,1% de
+      aproveitamento; sofrendo primeiro, 20,2%.
+
+      COBERTURA PARCIAL E SEVERA: saber quem abriu o placar exige o lance a
+      lance, que so existe para os 168 jogos do Coritiba de 1.746. Diferente do
+      gold_mando e do gold_intervalo_final, esta analise NAO vale para os outros
+      152 clubes, e a tela precisa dizer isso.
+
+      Nao da para inferir do placar do intervalo — 2 a 1 nao diz quem abriu.
+    columns:
+      - name: time_id
+        tests: [not_null]
+      - name: situacao
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['marcou primeiro', 'sofreu primeiro', 'sem gol na partida']
+      - name: jogos
+        tests: [not_null]
+
   - name: gold_cartao_momento
     description: >
       Quando o time toma e provoca cartao, em faixas de 15 minutos. Espelha o

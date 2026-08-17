@@ -32,6 +32,70 @@ export type Time = {
   estadio: string | null;
   capacidade: number | null;
   logo_url: string | null;
+  /** Foto aérea do estádio. Existe para 151 dos 153 clubes. */
+  estadio_imagem: string | null;
+};
+
+/** Campanha como mandante ou visitante. Cobre todos os jogos da base. */
+export type DesempenhoPorMando = {
+  league_id: number;
+  league_nome: string;
+  season: number;
+  mando: string;
+  jogos: number;
+  vitorias: number;
+  empates: number;
+  derrotas: number;
+  gols_pro: number;
+  gols_contra: number;
+  saldo: number;
+  gols_por_jogo: number | null;
+  gols_sofridos_por_jogo: number | null;
+  pontos: number;
+  aproveitamento_pct: number;
+  jogos_sem_sofrer_gol: number;
+  jogos_sem_marcar: number;
+  primeiro_jogo: string;
+  ultimo_jogo: string;
+};
+
+/** Uma linha da matriz intervalo × final. Três por competição-temporada. */
+export type IntervaloFinal = {
+  league_id: number;
+  league_nome: string;
+  season: number;
+  situacao_1t: string;
+  ordem_situacao: number;
+  jogos: number;
+  vitorias: number;
+  empates: number;
+  derrotas: number;
+  pontos: number;
+  aproveitamento_pct: number;
+  pontos_se_acabasse_no_1t: number;
+};
+
+/**
+ * Desempenho conforme quem abriu o placar.
+ *
+ * COBERTURA PARCIAL: exige o lance a lance, então vem vazio para a maioria dos
+ * clubes. A tela precisa dizer isso.
+ */
+export type PrimeiroGol = {
+  league_id: number;
+  league_nome: string;
+  season: number;
+  situacao: string;
+  ordem_situacao: number;
+  jogos: number;
+  vitorias: number;
+  empates: number;
+  derrotas: number;
+  pontos: number;
+  aproveitamento_pct: number;
+  minuto_medio: number | null;
+  gols_pro: number;
+  gols_contra: number;
 };
 
 export type TemporadaDoTime = {
@@ -452,8 +516,12 @@ export type Transferencia = {
   sentido: string | null;
   team_origem_id: number | null;
   team_origem: string | null;
+  team_origem_logo: string | null;
   team_destino_id: number | null;
   team_destino: string | null;
+  team_destino_logo: string | null;
+  /** Segue o padrão de id da API. Pode faltar — a tela cai num placeholder. */
+  foto_url: string | null;
 };
 
 export type LinhaClassificacao = {
@@ -832,6 +900,15 @@ export const api = {
     get<JogadorNaBase[]>(
       `/jogadores${query({ busca: busca && busca.length >= 2 ? busca : undefined, min_jogos, limite: 100 })}`,
     ),
+
+  mando: (team_id: number) =>
+    get<DesempenhoPorMando[]>(`/times/${team_id}/mando`),
+
+  intervaloFinal: (team_id: number) =>
+    get<IntervaloFinal[]>(`/times/${team_id}/intervalo-final`),
+
+  primeiroGol: (team_id: number) =>
+    get<PrimeiroGol[]>(`/times/${team_id}/primeiro-gol`),
 
   desempenhoPorTempo: (team_id: number) =>
     get<DesempenhoPorTempo[]>(`/times/${team_id}/desempenho-por-tempo`),

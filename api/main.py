@@ -22,6 +22,7 @@ from api.schemas import (
     Competicao,
     ConfrontoEliminatorio,
     DesempenhoPorForcaAdversario,
+    DesempenhoPorMando,
     DesempenhoPorTempo,
     Destaque,
     Disciplina,
@@ -31,6 +32,7 @@ from api.schemas import (
     FormacaoDoTime,
     GolsPorPeriodo,
     ImpactoDoBanco,
+    IntervaloFinal,
     JogadorEscalado,
     JogadorNaBase,
     JogadorNaTemporada,
@@ -39,6 +41,7 @@ from api.schemas import (
     OrigemDosGols,
     Partida,
     PontoDaEvolucao,
+    PrimeiroGol,
     ResumoDaBase,
     TecnicoDoTime,
     TemporadaDoTime,
@@ -82,7 +85,7 @@ def listar_times(
     return consultar(
         """
         select team_id, team_nome, pais, fundacao, cidade,
-               estadio, capacidade, logo_url
+               estadio, capacidade, logo_url, estadio_imagem
         from silver_time
         where cast(? as varchar) is null or lower(team_nome) like lower('%' || ? || '%')
         order by team_nome, team_id
@@ -98,7 +101,7 @@ def detalhe_do_time(team_id: int):
     linhas = consultar(
         """
         select team_id, team_nome, pais, fundacao, cidade,
-               estadio, capacidade, logo_url
+               estadio, capacidade, logo_url, estadio_imagem
         from silver_time
         where team_id = ?
         """,
@@ -195,6 +198,66 @@ def desempenho_por_tempo(team_id: int):
         from gold_desempenho_por_tempo
         where time_id = ?
         order by season desc, jogos desc, league_id
+        """,
+        [team_id],
+    )
+
+
+@app.get("/times/{team_id}/mando", response_model=list[DesempenhoPorMando])
+def desempenho_por_mando(team_id: int):
+    """Campanha como mandante e como visitante, uma linha por mando.
+
+    Cobre todos os jogos da base — sai do placar, nao da extracao por partida.
+    """
+    return consultar(
+        """
+        select league_id, league_nome, season, mando, jogos, vitorias, empates,
+               derrotas, gols_pro, gols_contra, saldo, gols_por_jogo,
+               gols_sofridos_por_jogo, pontos, aproveitamento_pct,
+               jogos_sem_sofrer_gol, jogos_sem_marcar, primeiro_jogo, ultimo_jogo
+        from gold_mando
+        where time_id = ?
+        order by season desc, league_id, mando
+        """,
+        [team_id],
+    )
+
+
+@app.get("/times/{team_id}/intervalo-final", response_model=list[IntervaloFinal])
+def intervalo_final(team_id: int):
+    """A matriz: como estava no intervalo contra como terminou.
+
+    Tres linhas por competicao-temporada. Cobre todos os jogos da base.
+    """
+    return consultar(
+        """
+        select league_id, league_nome, season, situacao_1t, ordem_situacao,
+               jogos, vitorias, empates, derrotas, pontos, aproveitamento_pct,
+               pontos_se_acabasse_no_1t
+        from gold_intervalo_final
+        where time_id = ?
+        order by season desc, league_id, ordem_situacao
+        """,
+        [team_id],
+    )
+
+
+@app.get("/times/{team_id}/primeiro-gol", response_model=list[PrimeiroGol])
+def primeiro_gol(team_id: int):
+    """Desempenho conforme quem abriu o placar.
+
+    COBERTURA PARCIAL: exige o lance a lance, entao so cobre os jogos
+    alcancados pela extracao por partida. Devolve lista vazia para clube sem
+    nenhum jogo detalhado — que e a maioria.
+    """
+    return consultar(
+        """
+        select league_id, league_nome, season, situacao, ordem_situacao, jogos,
+               vitorias, empates, derrotas, pontos, aproveitamento_pct,
+               minuto_medio, gols_pro, gols_contra
+        from gold_primeiro_gol
+        where time_id = ?
+        order by season desc, league_id, ordem_situacao
         """,
         [team_id],
     )
@@ -730,7 +793,8 @@ def transferencias(
     return consultar(
         """
         select player_id, jogador, data, tipo, valor_eur, sentido,
-               team_origem_id, team_origem, team_destino_id, team_destino
+               team_origem_id, team_origem, team_origem_logo,
+               team_destino_id, team_destino, team_destino_logo, foto_url
         from gold_transferencia
         where team_id_consultado = ?
           and (cast(? as integer) is null or extract(year from data) >= ?)
