@@ -91,6 +91,165 @@ se acumula. A leitura continua sendo humana; a ferramenta só mostra o número.
 Esse comando vai ser o primeiro a rodar quando o plano pago abrir Libertadores e
 Sul-Americana, competições de cobertura desconhecida para nós.
 
+## Extraído não é o mesmo que definitivo
+
+O `ja_extraido` é uma linha só — `arquivo.exists() and st_size > 0` — e ela
+carrega uma suposição que nunca foi examinada: **que a resposta da API para uma
+mesma pergunta não muda com o tempo.** Para a maior parte do escopo isso é
+verdade. Para uma parte não é, e enquanto a extração era uma fila de mão única
+com destino a zero, a diferença não aparecia.
+
+Ela aparece agora, por dois motivos que chegaram juntos: a fila zerou (então
+"rodar de novo" deixou de significar "continuar" e passou a significar
+"reconferir"), e o plano pago vai abrir uma temporada **em andamento** — o
+`leagues/71` já lista 2026 como `current`, de 28/01 a 02/12/2026.
+
+### O que fecha o registro
+
+A pergunta útil não é "esse dataset muda?", é **"o que precisa acontecer no mundo
+para essa resposta parar de mudar?"**. A chave de `params` responde quase sozinha:
+
+| dataset | chave | o que fecha | re-extrair |
+|---|---|---|---|
+| `transfers` | `team` | nada | toda execução |
+| `coachs` | `team` | nada — e **reescreve** o passado | toda execução |
+| `leagues` | `id` | o ano vira | anual |
+| `standings` | `league,season` | fim da temporada | enquanto ela corre |
+| `topscorers` | `league,season` | fim da temporada | enquanto ela corre |
+| `fixtures` | `team,season` | fim da temporada | enquanto ela corre |
+| `fixtures_liga` | `league,season` | fim da temporada | enquanto ela corre |
+| `teams` | `league,season` | início da temporada | uma vez, após o início |
+| `fixture_statistics` | `fixture` | o apito final | nunca |
+| `fixture_events` | `fixture` | o apito final | nunca |
+| `fixture_lineups` | `fixture` | o apito final | nunca |
+| `fixture_players` | `fixture` | o apito final | nunca |
+
+Três grupos, e o do meio é o que não existia no projeto até agora: dado com
+**validade que expira sozinha**. Uma classificação de 2022 é eterna; a de 2026 é
+perecível até dezembro.
+
+### Medido, não deduzido
+
+A tabela acima não é raciocínio de arquiteto — as quatro linhas que importavam
+foram conferidas contra a API ao vivo, 4 requisições, diff canônico do bloco
+`response` contra o arquivo em disco:
+
+```
+coachs          team=147                   *** MUDOU ***
+transfers       team=147                   *** MUDOU ***   (+1 linha)
+leagues         id=71                      identico
+fixture_events  fixture=814566 (2022)      identico
+standings       league=71 season=2022      identico
+```
+
+Amostra pequena e vale dizer o tamanho: **1 partida de 168** e **1 temporada
+encerrada de 10**. O que essas duas provam é que a imutabilidade *pós-apito* e
+*pós-temporada* não é wishful thinking; não provam ausência de exceção. Os dois
+positivos, ao contrário, bastam sozinhos: um dataset que mudou, mudou.
+
+O `leagues` sair idêntico é o resultado menos informativo dos cinco, e por um
+motivo bobo — as duas extrações foram no mesmo mês. O que muda ali é o array
+`seasons` ganhar entrada e a flag `current` andar, e isso acontece uma vez por
+ano. A medição confirma "estável dentro do ano", não "estável".
+
+### O risco que não foi medido
+
+Entre o apito final e o dado completo pode haver uma janela. A API pode publicar
+nota de jogador, ou preencher estatística, minutos ou horas depois do `FT` — e o
+`extrair.py` já pede os quatro endpoints assim que o status entra em `ENCERRADO`.
+Hoje isso é inofensivo porque nossos jogos mais recentes são de 2024 e foram
+extraídos em 2026, dois anos de folga. Passa a importar no dia em que a extração
+acompanhar temporada corrente.
+
+Não temos evidência nem a favor nem contra, e o jeito de conseguir é direto:
+extrair um jogo recém-encerrado, extrair de novo 24h depois, comparar. Enquanto
+isso não for medido, a suposição segura é que **existe** janela de acomodação, e
+um jogo só deve ser considerado fechado algum tempo após o `FT`.
+
+### Duas armadilhas do plano pago que isto revelou
+
+Mapear a mutabilidade fez aparecer dois problemas que não são sobre mutabilidade,
+e que quebrariam a virada de plano:
+
+**O modo `ligas` não gera `coachs` nem `transfers`.** Os dois nascem dentro do
+`if ESCOPO["modo"] == "time"`, porque sem clube semente não há de quem buscar. A
+decisão está comentada no código e o motivo é de custo — mas a consequência não
+estava escrita em lugar nenhum: virar a chave para `"ligas"` **apaga a página de
+transferências do front**, que é alimentada só por esse dataset. O conserto é uma
+onda por time (2 requisições × 153 times = 306, ou 4% de um dia pago), não a
+remoção do recorte.
+
+**As temporadas do plano pago param em 2024.** `PLANOS["pago"]["temporadas"]` é
+`list(range(2015, 2025))`, o que exclui 2025 e 2026 — justamente a temporada
+corrente que motiva metade desta seção. Assinar o plano e não mexer nessa linha
+entrega dez anos de história e nenhum jogo do ano em curso.
+
+### `seasons[].end` não diz quando a temporada acaba
+
+A primeira versão desta seção sugeria comparar a data de extração com o fim da
+temporada, tirado de `leagues`. **Não funciona, e falha justamente em copa.** O
+payload de 10/08/2026 para a Copa do Brasil:
+
+```
+2023   21/02 .. 24/09   encerrada
+2024   20/02 .. 10/11   encerrada
+2025   18/02 .. 21/12   encerrada
+2026   17/02 .. 05/08   <- em andamento, nas quartas de final
+```
+
+As três encerradas acabam entre setembro e dezembro; a corrente afirma 05/08 e o
+torneio segue vivo depois disso. O motivo é que **`end` só alcança até onde o
+chaveamento já foi sorteado** — as rodadas futuras de copa não têm data, então o
+campo cresce conforme o torneio avança. O discriminador está no próprio payload:
+`league.type` é `Cup` na Copa do Brasil e `League` na Série A, e liga de pontos
+corridos publica o calendário inteiro na largada, o que torna o `end` dela
+confiável.
+
+Tratar `end` como fim real congelaria a copa exatamente nas fases que mais
+interessam — quartas, semi e final —, e o sintoma seria classificação e artilharia
+paradas sem nada acusar.
+
+O teste honesto é o subproduto do fato, e não o cadastro: **há jogo com status
+fora de `ENCERRADO` nesse par (liga, temporada)?** Isso sai do `fixtures_liga`,
+que a gente já extrai. Mesma lição do `bronze_coachs`, aplicada a um campo que
+parecia inofensivo — e vale como aviso geral: em competição de mata-mata,
+qualquer campo de calendário é provisório até a final.
+
+### Por onde a solução deve passar
+
+Não implementado ainda, e registrado para a decisão não recomeçar do zero. O
+`ja_extraido` precisa deixar de ser booleano de existência e passar a comparar a
+idade do arquivo — que já está gravada em `_meta.extraido_em`, sem precisar de
+campo novo — contra uma política declarada por dataset, do mesmo jeito que
+`SEM_DADO` e `PRIORIDADE_LIGA` já declaram as outras exceções. A política é o que
+a tabela acima descreve.
+
+**O requisito é fidelidade ao presente SEM perda**, e essa combinação exclui a
+solução óbvia. Substituir o arquivo dá fidelidade e perde: o `coachs` já removeu
+uma passagem que tínhamos (Chapecoense, ver acima), e uma sobrescrita a teria
+levado embora sem registro. Então re-extração precisa ser **união**, não troca —
+o dado novo entra, o antigo permanece, e a decisão de qual vale fica no bronze,
+onde é versionada e testável.
+
+Isso é uma inversão em relação à primeira versão desta seção, que recomendava
+sobrescrever sem snapshot por simplicidade. Simplicidade não vale a perda.
+
+Três restrições que qualquer desenho tem que respeitar:
+
+- **Sobrescrever é perda, e o glob não perdoa acumular no lugar errado.** `data/`
+  é gitignored, e o source lê `data/raw/{name}/**/*.json` — então largar o arquivo
+  antigo ao lado do novo **dentro** de `data/raw/<dataset>/` faz o bronze somar as
+  duas versões e duplicar linha. Acumular exige mudar a chave de caminho (por
+  exemplo `team=147/extraido=2026-08-17.json`, que o hive partitioning vira
+  coluna) **e** deduplicar no bronze no mesmo commit, nunca um sem o outro. A
+  alternativa é o arquivo único ficar fora do glob, como o
+  `data/snapshots/transfers-team=147-2026-08-10.json` que fizemos à mão em 17/08.
+- **O orçamento passa a ter duas partes.** Hoje ele cobre uma fila que só
+  encurta. Com re-extração ele cobre uma parcela fixa que volta toda execução, e
+  a fila nova disputa o que sobra. No Free isso é apertado: 2 requisições
+  cumulativas mais 3 por liga-temporada corrente já comem uma fração visível das
+  100.
+
 ## A ordem da fila vale meio dia
 
 A fila era montada por id de liga, o que colocava a **Série B 2024 inteira — uma
@@ -191,6 +350,37 @@ dia 01, com `fim` nulo em passagens já encerradas e meses inteiros sem ninguém
 Use `bronze_fixture_lineups`, que diz quem estava no banco naquele jogo. Regra
 geral: prefira a fonte que é subproduto do fato à que é cadastro.
 
+E há um segundo motivo, pior que o primeiro: **o `coachs` reescreve o passado.**
+A mesma requisição (`team=147`) em 10/08 e em 17/08/2026 devolveu 7 técnicos nas
+duas vezes, mas a carreira do Mozart veio diferente — e não por acréscimo:
+
+```
+- Atlético Goianiense  2023-03-01 .. 2023-05-01     + Atletico Goianiense  2023-03-01 .. 2023-04-01
+- CSA                  2020-09-01 .. 2021-04-01     + CSA                  2021-01-01 .. 2021-04-01
+- CSA                  2021-08-01 .. 2022-06-01
+- Chapecoense          2021-04-01 .. 2021-05-01
+- Cruzeiro             2021-06-01 .. 2021-08-01     + Cruzeiro              2021-06-01 .. 2021-07-01
+- Coritiba             2024-11-01 .. (aberta)       + Coritiba              2025-01-01 .. (aberta)
+```
+
+Passagens **encerradas** mudaram de data de fim, duas do CSA colapsaram em uma,
+a da Chapecoense **desapareceu**, e o início da passagem atual andou dois meses.
+Só a normalização de nome ("Guarani SP" → "Guarani Campinas") é benigna.
+
+A consequência não é sobre qualidade de dado, é sobre **reprodutibilidade**:
+qualquer número tirado do `coachs` muda entre extrações sem que nada no nosso
+código mude. Um gráfico de passagens de técnico não reproduz o print da semana
+anterior, e o culpado não estaria em lugar nenhum do repositório. É o argumento
+mais forte para o `gold_tecnico_desempenho` continuar saindo do lineup.
+
+E hoje isso é inofensivo por sorte merecida: `bronze_coachs` não é referenciado
+por **nenhum** model — só aparece no `schema.yml` e num comentário do
+`gold_tecnico_desempenho` explicando por que não é usado. A regra "prefira a
+fonte que é subproduto do fato à que é cadastro" foi escrita por causa das datas
+no dia 01, sem ninguém saber da reescrita; ela nos protegeu de um risco que não
+havia sido descoberto. Vale como argumento a favor de decidir por princípio e não
+só por sintoma.
+
 **O Paranaense é raso na API.** Para a liga 606 os endpoints
 `fixture_statistics` e `fixture_players` voltam **vazios** — 24 e 23 arquivos
 extraídos, nenhuma linha — e o lineup vem sem `grid`, então não há campinho
@@ -240,12 +430,32 @@ não temos essa linha. A investigação descartou as hipóteses fáceis: extraí
 nos deu para o clube é de 30/07 — não há **nada** em 31/07 no payload.
 
 Batemos com o SofaScore em todos os outros movimentos do período (Willian
-Oliveira, Thalisson, Geovane Meurer, Brian Ocampo). Só esse falta, e o retorno
-de empréstimo do Iury Castilho em 30/07 também. **É lacuna do provedor**, não
-do nosso pipeline — a API-Football e o SofaScore usam fontes diferentes.
+Oliveira, Thalisson, Geovane Meurer, Brian Ocampo). Só esse falta. **É lacuna do
+provedor**, não do nosso pipeline — a API-Football e o SofaScore usam fontes
+diferentes.
+
+**Reextraímos em 17/08/2026 para testar a hipótese de defasagem, e ela caiu.** O
+payload novo trouxe exatamente uma linha a mais que o de 10/08, e nenhuma a
+menos:
+
+```
++ 2026-08-05  Iury Castilho  Return from loan  Sport Recife -> Coritiba
+```
+
+Ou seja: a fonte **mexeu** na base do Coritiba nesses sete dias e, mexendo,
+continuou sem o Wallisson Luiz. Antes o argumento era ausência ("não temos");
+agora é evidência positiva ("ela atualizou e ainda não tem"). Uma terceira
+extração não vai mudar isso.
+
+O retorno do Iury Castilho, que a versão anterior desta seção listava como
+faltando junto do Wallisson, portanto **existe** — com data 05/08 e não 30/07
+como o SofaScore mostra. O ciclo fecha internamente, porque o empréstimo de ida
+está na nossa base (29/01/2026, Coritiba → Sport Recife). O que resta entre as
+duas fontes é divergência de **data**, não de existência: as duas concordam que
+o movimento aconteceu e discordam em cinco dias.
 
 Registrado porque parece bug e não é: alguém vai reinvestigar achando que a
-extração ficou velha.
+extração ficou velha. Ela não ficou — foi refeita, e o resultado está acima.
 
 **Imagem de estádio não é confiável.** O `venue.image` vem no payload e existe
 para 151 dos 153 clubes, mas a fonte **troca fotos**. `venues/11531.png` é
@@ -572,22 +782,40 @@ o mesmo item em dois lugares, o de baixo é o antigo.
 tem, Postgres servindo, docker-compose de pé e Dagster orquestrando. O que
 sobrou depende de dinheiro ou é escolha de produto.
 
-1. **Tela de status atual** — pedido explícito, e uma das mais importantes
+1. **Política de re-extração** — o único item da lista que **não** depende de
+   dinheiro, e que virou pré-requisito dos itens 2 e 4. Hoje o `ja_extraido`
+   trata disco como definitivo e nada é reconferido; `transfers` e `coachs` mudam
+   toda semana, e a temporada corrente vai mudar todo dia. O mapa completo, já
+   medido contra a API, está em *Extraído não é o mesmo que definitivo*, junto
+   com o esboço da solução e as duas restrições que ela tem que respeitar.
+   Enquanto não existir, "rodar a extração" e "atualizar a base" são coisas
+   diferentes, e só a primeira acontece.
+2. **Tela de status atual** — pedido explícito, e uma das mais importantes
    quando a API for paga. Mostra jogo ao vivo, próxima partida e situação na
    tabela em tempo real. Depende de endpoints que hoje não extraímos
    (`fixtures?live`, `fixtures?next`) e da janela de temporadas do plano pago,
-   já que o Free para em 2024.
-2. **Retomar o ML** — bloqueado por volume, e **só o plano pago resolve**.
+   já que o Free para em 2024. **Depende também do item 1**: uma tela de tempo
+   real sobre um cache que nunca expira mostra o passado com cara de presente,
+   que é pior que não ter a tela.
+3. **Retomar o ML** — bloqueado por volume, e **só o plano pago resolve**.
    Atenção a um erro que esteve escrito aqui: a versão anterior dizia "plano Pro
    *e/ou* onda 3 completa". A segunda condição nunca valeu. A onda 3 sempre
    cobriu apenas os jogos do Coritiba, então fechá-la deixa a estatística
    disponível em 6,8% das linhas do `gold_features_partida` — 10% mesmo no
    recorte de Série A. Feature presente em um décimo das linhas não treina nada.
-3. **Escopo maior na extração** — Libertadores, Sul-Americana, Série C, mais
-   temporadas. O `extrair.py` já está preparado (ver *O escopo é declarativo*);
-   o que falta é cota. Rode o `--diagnostico` assim que as competições novas
-   entrarem: cada uma revelou uma particularidade própria até agora.
-4. **Produto.** A lacuna mais visível é **comparar dois clubes lado a lado** —
+4. **Escopo maior na extração** — Libertadores, Sul-Americana, Série C, mais
+   temporadas. Rode o `--diagnostico` assim que as competições novas entrarem:
+   cada uma revelou uma particularidade própria até agora.
+
+   Correção do que esta linha dizia antes: **"o `extrair.py` já está preparado"
+   era otimista demais.** O mecanismo das ondas é, de fato, indiferente a como o
+   conjunto de pares apareceu — isso continua verdade. Mas duas coisas quebram na
+   virada, e as duas estão detalhadas em *Extraído não é o mesmo que definitivo*:
+   o modo `ligas` não gera `coachs` nem `transfers` (apaga a página de
+   transferências), e `PLANOS["pago"]["temporadas"]` para em 2024 (não alcança a
+   temporada corrente). São três linhas de conserto, não uma reescrita — mas
+   precisam ser feitas antes, não descobertas depois.
+5. **Produto.** A lacuna mais visível é **comparar dois clubes lado a lado** —
    usa a largura da base, então vale para os 153 times sem ressalva de amostra.
    Depois disso, o que sobra no gold sem consumidor são colunas soltas
    (`comentario` do evento, `tipo_bruto` da transferência, `interceptacoes`),

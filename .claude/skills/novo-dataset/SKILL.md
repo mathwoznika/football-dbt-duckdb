@@ -62,6 +62,28 @@ tarefas.append(
 Isso não é estética: o DuckDB lê `chave=valor` como hive partitioning e
 transforma os diretórios em colunas.
 
+### Classifique a mutabilidade agora, não depois
+
+A chave que você acabou de escolher já responde: **o que precisa acontecer no
+mundo para essa resposta parar de mudar?**
+
+| chave | o que fecha | re-extrair |
+|---|---|---|
+| `fixture` | o apito final | nunca |
+| `league,season` / `team,season` | fim da temporada | enquanto ela corre |
+| `id` de entidade | o ano virar | anual |
+| `team` só | **nada** | toda execução |
+
+Se a resposta for "nada fecha", o dataset é **cumulativo** e o `ja_extraido` vai
+congelá-lo no primeiro dia — foi o que aconteceu com `transfers` e `coachs`, que
+ficaram uma semana velhos sem ninguém notar porque a fila marcava zero. Registre
+a classificação em *Extraído não é o mesmo que definitivo* no `contexto.md` junto
+com o dataset novo, mesmo que o mecanismo de re-extração ainda não exista.
+
+Vale gastar 1 requisição para medir em vez de supor, e a hora barata é essa —
+sonde o endpoint duas vezes com alguns dias de intervalo, ou compare a sonda
+contra o arquivo já gravado, com diff canônico do bloco `response`.
+
 ## 3. Declarar em `transform/models/sources.yml`
 
 ```yaml
@@ -196,6 +218,7 @@ cd web && npm run build
 
 - [ ] Endpoint sondado, `paging.total` conferido
 - [ ] Tarefa no `extrair.py`, na onda certa, caminho `chave=valor`
+- [ ] Mutabilidade classificada e registrada no `contexto.md`
 - [ ] Nome em `sources.yml` idêntico ao diretório
 - [ ] Extração rodada — **antes** de criar o model
 - [ ] Model de bronze validado em memória

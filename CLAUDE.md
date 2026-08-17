@@ -13,7 +13,11 @@ arquivo é só o operacional e as regras.
 ```
 apifootball.py     cliente da API-Football: HTTP, rate limit, gravação do raw
 extrair.py         o que extrair (ligas, temporadas, escopo). É o arquivo editado
-data/raw/          JSON cru, imutável, um arquivo por resposta da API
+data/raw/          JSON cru, um arquivo por resposta da API. Imutável na maioria
+                   dos datasets, e NÃO em todos — ver *O que precisa ser
+                   reconferido* nas armadilhas
+data/snapshots/    cópia manual de raw que foi sobrescrito. Fica FORA do glob do
+                   source de propósito: dentro de data/raw/ duplicaria o bronze
 data/warehouse.duckdb   banco de trabalho do dbt
 transform/         projeto dbt (48 models, 13 testes singulares)
 api/               nossa API (FastAPI) — não confundir com apifootball.py
@@ -148,7 +152,47 @@ um `api.py` na raiz.
 **Cota de 100 requisições/dia** no plano Free, e só as temporadas **2022 a 2024**.
 O extrator é idempotente: o que já está em `data/raw` é pulado sem gastar nada.
 O plano fica em `PLANOS` no `extrair.py` e governa temporadas, orçamento e ritmo
-de uma vez — trocar `PLANO = "free"` por `"pago"` é a única edição necessária.
+de uma vez.
+
+Trocar `PLANO = "free"` por `"pago"` **não** é a única edição necessária — isto
+esteve escrito aqui e está errado. Faltam duas, e as duas quebram calado:
+
+- `PLANOS["pago"]["temporadas"]` é `range(2015, 2025)`, que **para em 2024** e não
+  alcança a temporada corrente (o `leagues` já lista 2026 como `current`).
+- `ESCOPO["modo"] = "ligas"` não gera `coachs` nem `transfers`, porque os dois
+  nascem dentro do `if modo == "time"`. Virar a chave **apaga a página de
+  transferências do front**. O conserto é uma onda por time (2 × 153 = 306
+  requisições), não tirar o recorte.
+
+**O que precisa ser reconferido, e por que hoje nada é.** O `ja_extraido` é
+`arquivo.exists() and st_size > 0` — arquivo em disco encerra o assunto para
+sempre. Isso está certo para 10 dos 12 datasets e errado para dois, porque a
+pergunta que importa é *o que precisa acontecer no mundo para essa resposta parar
+de mudar*:
+
+| chave de `params` | o que fecha | re-extrair |
+|---|---|---|
+| `fixture` | o apito final | nunca |
+| `league,season` / `team,season` | fim da temporada | enquanto ela corre |
+| `id` (`leagues`) | o ano virar | anual |
+| `team` (`transfers`, `coachs`) | **nada** | toda execução |
+
+Para saber se uma temporada ainda corre, **não use `seasons[].end` do `leagues`**:
+em copa esse campo só alcança até onde o chaveamento foi sorteado, e a Copa do
+Brasil 2026 se declara terminada em 05/08 estando nas quartas. Pergunte ao fato —
+há jogo fora de `ENCERRADO` nesse par, no `fixtures_liga`?
+
+Medido contra a API, não deduzido: em sete dias `transfers` ganhou uma linha e
+`coachs` **reescreveu passagens encerradas**, enquanto `fixture_events` de 2022 e
+`standings` de 2022 vieram idênticos. Cuidado especial com o `coachs`: ele muda
+datas de passagens antigas e chega a **remover** passagens, então número tirado
+dele não reproduz entre extrações. Ver *Extraído não é o mesmo que definitivo* no
+`contexto.md` para o mapa completo, a medição e o esboço da solução.
+
+Não há mecanismo de re-extração. Para refazer um dataset hoje: copie o arquivo
+para `data/snapshots/` (fora do glob — dentro de `data/raw/` duplicaria o
+bronze), apague o original, rode `extrair.py`, e depois `dbt build` e
+`sincronizar.py`.
 
 **Nunca grave uma resposta paginada pela metade.** Arquivo em disco significa
 "assunto encerrado" para o `ja_extraido`, então uma primeira página gravada faz
@@ -209,12 +253,31 @@ limpo e o erro só aparece em execução, no caminho raro (o jogador sem dado, o
 time não encontrado). Ao inserir hook em componente que já existe, confira que
 ele está acima de qualquer `return`:
 
+O verificador olha **componente a componente**, e isso não é refinamento: a
+versão anterior varria o arquivo inteiro e acusava qualquer `if (...) {` com dois
+espaços de indentação, inclusive dentro de função auxiliar de módulo. Um arquivo
+com os hooks todos no lugar certo disparava alarme falso só por ter um helper com
+early return — e verificador que grita lobo passa a ser ignorado, o que é pior
+que não ter verificador.
+
 ```bash
-cd web/src/pages && for f in *.tsx; do
-  h=$(grep -n "useDados(\|useState(\|useLimiteDeLinhas(" $f | grep -v import | tail -1 | cut -d: -f1)
-  r=$(grep -n "^  if (.*) {" $f | head -1 | cut -d: -f1)
-  [ -n "$h" ] && [ -n "$r" ] && [ "$h" -gt "$r" ] && echo "VERIFICAR $f: hook na $h, return na $r"
-done; echo ok
+env/bin/python -c "
+import pathlib, re
+HOOK = r'\b(useState|useEffect|useDados|useMemo|useRef|useSearchParams|useLimiteDeLinhas)\('
+for arq in sorted(pathlib.Path('web/src').rglob('*.tsx')):
+    linhas = arq.read_text().splitlines()
+    # componente = funcao com nome em maiuscula; o corpo vai ate a proxima
+    comps = [(i+1, l) for i, l in enumerate(linhas) if re.match(r'(export default )?function [A-Z]', l)]
+    for idx, (inicio, cab) in enumerate(comps):
+        fim = comps[idx+1][0] if idx+1 < len(comps) else len(linhas)+1
+        corpo = list(enumerate(linhas[inicio-1:fim-1], start=inicio))
+        hooks = [n for n, l in corpo if re.search(HOOK, l)]
+        rets  = [n for n, l in corpo if re.match(r'\s{2}return\b', l)]
+        if hooks and rets and max(hooks) > min(rets):
+            nome = cab.split('(')[0].split()[-1]
+            print(f'VERIFICAR {arq}: {nome} tem hook na {max(hooks)} e return na {min(rets)}')
+print('ok')
+"
 ```
 
 **Parâmetro e `%` mudam de forma no Postgres.** Duas diferenças que o DuckDB
@@ -260,9 +323,14 @@ Série A 2023 e Série B 2024 estão 100% nos quatro datasets. Copa do Brasil e
 Paranaense fecharam evento e escalação; estatística e nota de jogador não
 existem na fonte para essas competições, e os pares estão em `SEM_DADO`.
 
-Só volta a haver fila quando o escopo crescer — plano pago, mais temporadas ou
-mais competições. O `extrair.py` já está preparado para isso: mexe-se em
-`PLANO` e `ESCOPO`, e o resto do arquivo não muda.
+Só volta a haver **fila** quando o escopo crescer — plano pago, mais temporadas
+ou mais competições. Mas fila zerada não é o mesmo que base atualizada:
+`transfers` e `coachs` mudam na fonte toda semana e nada os reconfere, então a
+partir daqui "rodar a extração" deixou de ser o mesmo que "atualizar a base".
+Ver *O que precisa ser reconferido* nas armadilhas.
+
+Última re-extração manual: `transfers` em 17/08/2026 (+1 linha, Iury Castilho).
+`coachs` está desatualizado desde 10/08 e sabidamente divergente.
 
 **Pronto e no ar:** 48 models, 35 endpoints, 9 páginas, tudo em container. Home
 com recordes e campeões, competições, clubes, jogadores, jogo com campinho
@@ -280,9 +348,12 @@ ela sempre cobriu só os jogos do Coritiba. São 6,8% das linhas do
 `gold_features_partida`. O bloqueio continua sendo volume, e só o plano pago
 resolve.
 
-**Próximo bloco:** não há um óbvio. O roteiro do `contexto.md` está cumprido até
-o ML, que depende de assinatura. O que sobra é produto — comparar clubes lado a
-lado é a lacuna mais visível — ou expandir o escopo da extração.
+**Próximo bloco:** política de re-extração. É o único item pendente que não
+depende de assinatura, e é pré-requisito da tela de status atual e da virada de
+plano. O mapa de mutabilidade está medido e documentado; falta o mecanismo — o
+`ja_extraido` comparar `_meta.extraido_em` contra uma política por dataset, em
+vez de só checar existência. Depois dele o que sobra é produto (comparar clubes
+lado a lado) ou escopo, e o ML segue dependendo de dinheiro.
 
 ## Skills
 

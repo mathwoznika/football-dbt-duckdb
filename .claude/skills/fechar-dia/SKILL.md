@@ -80,6 +80,31 @@ for k, v in sorted(c.items()): print(f'  {k:22} {v}')
 O `t.dataset` acima depende de as tarefas serem `Tarefa` (NamedTuple). Se um dia
 voltarem a ser tupla crua, e `t[0]`.
 
+**`pendentes: 0` nao significa base atualizada.** O `ja_extraido` so olha se o
+arquivo existe, e `transfers` e `coachs` mudam na fonte toda semana — fila vazia
+com dado velho em disco e o estado normal do projeto hoje. Reporte tambem a idade
+do que e mutavel, senao o fechamento afirma "em ordem" sobre dado que envelheceu:
+
+```bash
+env/bin/python -c "
+import json, pathlib, datetime
+# datasets cuja resposta muda sem nada mudar do nosso lado — ver
+# 'Extraido nao e o mesmo que definitivo' no contexto.md
+MUTAVEL = {'transfers': 'cumulativo, cresce', 'coachs': 'cumulativo, REESCREVE o passado'}
+hoje = datetime.datetime.now(datetime.timezone.utc)
+for d, nota in sorted(MUTAVEL.items()):
+    for a in sorted((pathlib.Path('data/raw')/d).rglob('*.json')):
+        em = json.loads(a.read_text())['_meta']['extraido_em']
+        dias = (hoje - datetime.datetime.fromisoformat(em)).days
+        print(f'  {d:12} {a.name:18} {dias:3}d  ({nota})')
+"
+```
+
+Isso e informativo, nao bloqueante: nao interrompa o fechamento por dado velho.
+Se houver cota sobrando e o numero de dias incomodar, re-extrair e o
+procedimento manual do `CLAUDE.md` — copiar para `data/snapshots/`, apagar o
+original, `extrair.py`, `dbt build`, `sincronizar.py`.
+
 Qualquer falha aqui interrompe o fechamento. Não documente nem commite código
 que não compila.
 
