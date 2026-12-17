@@ -567,3 +567,30 @@ models:
               values: [1, 2, 3, 4]
       - name: jogos
         tests: [not_null]
+
+  - name: gold_partida_futura
+    description: >
+      Partidas que ainda nao terminaram, uma linha por time. Grao: (jogo, time).
+
+      Nasce VAZIO no plano Free, porque todas as temporadas em disco estao
+      encerradas. Existe para a temporada corrente acender a tela sem precisar de
+      model novo.
+
+      Inclui jogo em andamento, nao so o que nao comecou — quem separa e a coluna
+      status. Desfecho administrativo (CANC, AWD, WO, ABD) fica de fora: o jogo
+      nao vai acontecer, entao nao e proxima partida.
+    columns:
+      - name: fixture_id
+        tests: [not_null]
+      - name: time_id
+        tests: [not_null]
+      - name: data_hora_utc
+        tests: [not_null]
+      - name: mando
+        tests:
+          - not_null
+          - accepted_values:
+              values: ['casa', 'fora']
+      - name: status
+        description: Status da API. NS e o mais comum; 1H/HT/2H indicam jogo rolando.
+        tests: [not_null]

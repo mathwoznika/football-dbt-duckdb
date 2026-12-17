@@ -41,6 +41,11 @@ ROTAS = [
     "/times?busca=cor",
     "/times/147",
     "/times/147/temporadas",
+    "/times/147/proximos",
+    # vem vazio ate a base ter temporada em andamento; o que importa aqui e que
+    # os dois bancos concordem no vazio e nao que um devolva 500
+    "/jogos/proximos",
+    "/jogos/proximos?league_id=71",
     "/times/147/campanha",
     "/times/147/campanha?season=2023&league_id=71",
     "/times/147/confrontos",

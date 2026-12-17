@@ -7,7 +7,7 @@ descartar campo que nao foi declarado.
 Sao os modelos do Pydantic, a mesma biblioteca que o dbt-core usa por dentro.
 """
 
-from datetime import date
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
@@ -1021,3 +1021,36 @@ class ImpactoDoBanco(BaseModel):
         "todas, que mistura ajuste tatico com queima de tempo aos 88.",
     )
     jogos_com_troca_no_1t: int
+
+
+class ProximaPartida(BaseModel):
+    """Um jogo que ainda nao terminou, na perspectiva de um time.
+
+    Formato longo: duas linhas por partida, uma por time. A listagem geral usa a
+    perspectiva da casa para ter uma linha por jogo.
+
+    NAO depende da extracao por partida — sai do calendario da competicao, entao
+    vale para qualquer clube. Vem vazio enquanto a base nao tiver temporada em
+    andamento, o que e o caso no plano Free.
+    """
+
+    fixture_id: int
+    data_hora_utc: datetime
+    data: date
+    season: int
+    league_id: int
+    league_nome: str
+    rodada: str | None = None
+    status: str = Field(
+        description="Status da API. NS = nao comecou; 1H/HT/2H = jogo rolando."
+    )
+    estadio: str | None = None
+
+    time_id: int
+    time_nome: str
+    time_logo: str | None = None
+    mando: str = Field(description="casa ou fora")
+
+    adversario_id: int
+    adversario_nome: str
+    adversario_logo: str | None = None

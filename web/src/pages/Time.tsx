@@ -6,6 +6,7 @@ import CaminhoNoTorneio from "../components/CaminhoNoTorneio";
 import Chaveamento from "../components/Chaveamento";
 import Artilheiros from "../components/Artilheiros";
 import Classificacao from "../components/Classificacao";
+import ProximosJogos from "../components/ProximosJogos";
 import Metrica from "../components/Metrica";
 import { useLimiteDeLinhas } from "../components/LimiteDeLinhas";
 import { useDados } from "../useDados";
@@ -24,6 +25,9 @@ export default function TimePage() {
   const { dados: time, erro: erroTime } = useDados(() => api.time(teamId), [teamId]);
   const { dados: temporadas } = useDados(() => api.temporadas(teamId), [teamId]);
   const { dados: confrontos } = useDados(() => api.confrontos(teamId, 3), [teamId]);
+  // Vem vazio enquanto a base nao tiver temporada em andamento, e ai o
+  // <ProximosJogos> devolve null e a secao nem aparece.
+  const { dados: proximos } = useDados(() => api.proximosDoTime(teamId, 5), [teamId]);
 
   // A competicao selecionada, guardada como texto "season-league" porque um
   // <select> so trabalha com string.
@@ -249,6 +253,22 @@ export default function TimePage() {
           </div>
         )}
       </div>
+
+      {/* ----------------------------------------------- proximos jogos */}
+      {/*
+        Fica logo abaixo do cabecalho porque "quando joga de novo" e a pergunta
+        mais imediata de quem abre a pagina de um clube — mais que a campanha
+        historica logo abaixo.
+
+        Sem envelope de cartao proprio: o componente devolve null quando nao ha
+        jogo, e um <div className="cartao"> em volta deixaria um retangulo vazio
+        na tela em todo clube enquanto a base parar em 2024.
+      */}
+      {proximos && proximos.length > 0 && (
+        <div className="cartao">
+          <ProximosJogos jogos={proximos} />
+        </div>
+      )}
 
       {/* ------------------------------------------- seletor + metricas */}
       <div className="cartao">

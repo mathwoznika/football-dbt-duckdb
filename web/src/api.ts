@@ -23,6 +23,37 @@
  */
 const BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000";
 
+/**
+ * Um jogo que ainda nao terminou, na perspectiva de um time.
+ *
+ * Vem do gold_partida_futura, que sai do calendario da competicao — entao vale
+ * para qualquer clube, sem ressalva de amostra.
+ *
+ * FICA VAZIO NO PLANO FREE, e isso e o esperado: a base para em 2024 e todas as
+ * temporadas em disco estao encerradas. A tela some sozinha em vez de mostrar
+ * secao vazia, e acende no dia em que a temporada corrente entrar.
+ */
+export type ProximaPartida = {
+  fixture_id: number;
+  /** Horario de inicio em UTC. E ele que ordena, nao a data. */
+  data_hora_utc: string;
+  data: string;
+  season: number;
+  league_id: number;
+  league_nome: string;
+  rodada: string | null;
+  /** "NS" nao comecou; "1H"/"HT"/"2H"/"ET" o jogo esta rolando. */
+  status: string;
+  estadio: string | null;
+  time_id: number;
+  time_nome: string;
+  time_logo: string | null;
+  mando: string;
+  adversario_id: number;
+  adversario_nome: string;
+  adversario_logo: string | null;
+};
+
 export type Time = {
   team_id: number;
   team_nome: string;
@@ -967,6 +998,12 @@ export const api = {
     get<Transferencia[]>(
       `/times/${team_id}/transferencias${query({ desde, limite })}`,
     ),
+
+  proximosJogos: (league_id?: number, limite = 20) =>
+    get<ProximaPartida[]>(`/jogos/proximos${query({ league_id, limite })}`),
+
+  proximosDoTime: (team_id: number, limite = 5) =>
+    get<ProximaPartida[]>(`/times/${team_id}/proximos${query({ limite })}`),
 
   artilheiros: (league_id: number, season: number, limite = 10) =>
     get<Artilheiro[]>(

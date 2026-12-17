@@ -42,6 +42,7 @@ from api.schemas import (
     Partida,
     PontoDaEvolucao,
     PrimeiroGol,
+    ProximaPartida,
     ResumoDaBase,
     TecnicoDoTime,
     TemporadaDoTime,
@@ -132,6 +133,30 @@ def temporadas_do_time(team_id: int):
     if not linhas:
         raise HTTPException(status_code=404, detail="time nao encontrado")
     return linhas
+
+
+@app.get("/times/{team_id}/proximos", response_model=list[ProximaPartida])
+def proximos_do_time(
+    team_id: int,
+    limite: int = Query(default=5, ge=1, le=50),
+):
+    """Os proximos jogos do clube, da data mais proxima para a mais distante.
+
+    Inclui jogo em andamento: o criterio do mart e "nao terminou", nao "nao
+    comecou". A tela usa `status` para dizer "ao vivo" em vez de uma data.
+    """
+    return consultar(
+        """
+        select fixture_id, data_hora_utc, data, season, league_id, league_nome,
+               rodada, status, estadio, time_id, time_nome, time_logo, mando,
+               adversario_id, adversario_nome, adversario_logo
+        from gold_partida_futura
+        where time_id = ?
+        order by data_hora_utc, fixture_id
+        limit ?
+        """,
+        [team_id, limite],
+    )
 
 
 @app.get("/times/{team_id}/campanha", response_model=list[JogoDaCampanha])
@@ -529,6 +554,38 @@ def arbitragem(
 
 
 # ---------------------------------------------------------------- jogos
+
+
+@app.get("/jogos/proximos", response_model=list[ProximaPartida])
+def proximos_jogos(
+    league_id: int | None = Query(default=None, description="Filtra uma competicao"),
+    limite: int = Query(default=20, ge=1, le=100),
+):
+    """Partidas que ainda nao terminaram, da mais proxima para a mais distante.
+
+    ESTA ROTA VEM ANTES DE /jogos/{fixture_id} DE PROPOSITO. O FastAPI casa as
+    rotas na ordem em que foram declaradas, e "proximos" nao converte para int:
+    declarada depois, esta rota nunca seria alcancada e o cliente receberia 422.
+
+    Uma linha por jogo: o mart e longo (duas linhas por partida) e aqui fica so a
+    perspectiva da casa, com o visitante em `adversario`.
+
+    Devolve lista vazia enquanto a base nao tiver temporada em andamento — o
+    plano Free para em 2024, entao hoje e sempre vazia.
+    """
+    return consultar(
+        """
+        select fixture_id, data_hora_utc, data, season, league_id, league_nome,
+               rodada, status, estadio, time_id, time_nome, time_logo, mando,
+               adversario_id, adversario_nome, adversario_logo
+        from gold_partida_futura
+        where mando = 'casa'
+          and (cast(? as integer) is null or league_id = ?)
+        order by data_hora_utc, fixture_id
+        limit ?
+        """,
+        [league_id, league_id, limite],
+    )
 
 
 @app.get("/jogos/{fixture_id}", response_model=Partida)
