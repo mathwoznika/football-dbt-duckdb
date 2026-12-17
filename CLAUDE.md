@@ -13,12 +13,11 @@ arquivo é só o operacional e as regras.
 ```
 apifootball.py     cliente da API-Football: HTTP, rate limit, gravação do raw
 extrair.py         o que extrair (ligas, temporadas, escopo). É o arquivo editado
-data/raw/          JSON cru, um arquivo por resposta da API. Imutável na maioria
-                   dos datasets, e NÃO em todos — ver *O que precisa ser
-                   reconferido* nas armadilhas
-data/snapshots/    cópia manual de raw que foi sobrescrito. Fica FORA do glob do
-                   source de propósito: dentro de data/raw/ duplicaria o bronze
+data/raw/          JSON cru, um arquivo por resposta da API. Dataset cumulativo
+                   (transfers, coachs) guarda uma versão por dia em que o
+                   conteúdo mudou, em <dataset>/<chave>/extraido=<data>.json
 data/warehouse.duckdb   banco de trabalho do dbt
+testes_extrator.py  suíte do extrator: fila, validade, versionamento. Sem rede
 transform/         projeto dbt (48 models, 13 testes singulares)
 api/               nossa API (FastAPI) — não confundir com apifootball.py
 web/               front (Vite + React + TypeScript, 9 páginas)
@@ -41,10 +40,20 @@ ver *Arquitetura de dois bancos* no `contexto.md`.
 ## Comandos
 
 ```bash
-# extração — uma vez por dia até a fila zerar
+# o que a próxima execução pediria, e quanto custa. NENHUMA requisição
+env/bin/python extrair.py --simular
+
+# extração — uma vez por dia
 env/bin/python extrair.py
 
-# onde a cota foi gasta sem trazer nada (monta a lista SEM_DADO com evidência)
+# testes do extrator (fila, validade, versionamento). Não tocam na rede
+env/bin/python testes_extrator.py
+
+# confere a cobertura declarada pela API contra os arquivos que temos
+# (era o jeito de MONTAR o SEM_DADO; hoje a flag do /leagues já responde isso —
+#  ver "A cobertura é declarada" no contexto.md. Serve para achar o vazio
+#  PARCIAL, que a flag não prevê: a Copa do Brasil declara cobrir e falha em 3
+#  de 8 jogos.)
 env/bin/python extrair.py --diagnostico
 
 # transformação (models + testes, na ordem do DAG)
@@ -150,9 +159,42 @@ lock. A API abre em `read_only` justamente por isso.
 um `api.py` na raiz.
 
 **Cota de 100 requisições/dia** no plano Free, e só as temporadas **2022 a 2024**.
-O extrator é idempotente: o que já está em `data/raw` é pulado sem gastar nada.
 O plano fica em `PLANOS` no `extrair.py` e governa temporadas, orçamento e ritmo
 de uma vez.
+
+### Virar para o plano pago
+
+Cinco linhas em `extrair.py`, e **rode o `--simular` antes e depois de cada uma**:
+
+```python
+PLANO = "pago"                    # temporadas 2015-2026, 7000/execucao, 300/min
+
+ESCOPO = {
+    "modo": "ligas",              # a semente deixa de ser um clube
+    "ligas": list(LIGAS_BRASIL),  # as 13 competicoes decididas
+    "profundidade": "tudo",       # onda 3 em todos os jogos, nao so os do Coxa
+    "cumulativos": "todos",       # tecnico/transferencia de todo clube da base
+    ...
+}
+```
+
+Ordem de execução no primeiro dia:
+
+1. `--simular` — a primeira execução pede ~6.800 tarefas e cabe num orçamento.
+2. `extrair.py` — sai em ~23 min. Ela busca `/leagues` das 9 competições novas,
+   e é isso que revela as temporadas reais e a matriz de cobertura.
+3. `--simular` de novo. **A conta vai ter crescido muito**, e isso é o esperado:
+   agora o extrator conhece os calendários e a onda 3 apareceu. O backfill total
+   é da ordem de 61.000 requisições, ~8 dias.
+4. Rode diariamente. Só a partir daí a orquestração faz sentido ligada.
+
+**Confira `por_minuto` no painel da API antes.** O `300` é estimativa; se o
+limite real for menor, o 429 por minuto vira regra.
+
+**Meça a janela pós-apito no dia 1.** Extraia um jogo recém-encerrado, extraia de
+novo 24h depois e compare. É a única coisa do desenho que não dá para testar sem
+partida fresca — enquanto não medida, a suposição segura é que a API preenche
+nota e estatística depois do apito.
 
 Trocar `PLANO = "free"` por `"pago"` **não** é a única edição necessária — isto
 esteve escrito aqui e está errado. Faltam duas, e as duas quebram calado:
@@ -182,6 +224,25 @@ em copa esse campo só alcança até onde o chaveamento foi sorteado, e a Copa d
 Brasil 2026 se declara terminada em 05/08 estando nas quartas. Pergunte ao fato —
 há jogo fora de `ENCERRADO` nesse par, no `fixtures_liga`?
 
+**Era `fixtures_liga` que travava tudo, e está resolvido.** A onda 3 lê o
+calendário do disco e filtra `status ∈ {FT, AET, PEN}`; como o arquivo nunca era
+rebuscado, um calendário extraído no começo da temporada congelava com quase tudo
+em `NS` e a fila nunca crescia — a execução diária gastaria perto de zero e
+imprimiria "Nada pendente" até dezembro, sem erro nenhum.
+
+Hoje `fixtures_liga` tem validade `temporada_aberta` e é rebuscado enquanto
+houver jogo por vir. O `teste_fila_cresce_durante_a_temporada` tranca isso: ele
+simula 100 de 380 jogos encerrados, confere 400 tarefas na onda 3, vira mais 100
+para `FT` e exige que a fila cresça. **Se alguém quebrar isso, o teste falha
+antes de a cota ser gasta.**
+
+**Antes de abrir competição nova, leia a cobertura em vez de medir.** O
+`/leagues` declara por liga E temporada o que a fonte cobre, e o `bronze_leagues`
+já expõe (`cobre_eventos`, `cobre_stats_jogo`, …). `false` é seguro pular; `true`
+não promete completude. Foi assim que descobrimos que **estadual é raso em geral**
+— só evento e escalação em Mineiro, Gaúcho, Baiano, Catarinense e Paranaense —,
+com Paulista A1 e Carioca (de 2025) como exceções.
+
 Medido contra a API, não deduzido: em sete dias `transfers` ganhou uma linha e
 `coachs` **reescreveu passagens encerradas**, enquanto `fixture_events` de 2022 e
 `standings` de 2022 vieram idênticos. Cuidado especial com o `coachs`: ele muda
@@ -189,10 +250,17 @@ datas de passagens antigas e chega a **remover** passagens, então número tirad
 dele não reproduz entre extrações. Ver *Extraído não é o mesmo que definitivo* no
 `contexto.md` para o mapa completo, a medição e o esboço da solução.
 
-Não há mecanismo de re-extração. Para refazer um dataset hoje: copie o arquivo
-para `data/snapshots/` (fora do glob — dentro de `data/raw/` duplicaria o
-bronze), apague o original, rode `extrair.py`, e depois `dbt build` e
-`sincronizar.py`.
+**Como a re-extração funciona.** `VALIDADE`, no `extrair.py`, declara até quando
+cada dataset vale. A comparação é contra a **âncora da execução** e não contra o
+relógio: o `main()` recalcula a fila em laço, e uma política literal de "sempre"
+reenfileiraria a tarefa recém-salva até torrar o orçamento. Granularidade de dia
+inteiro, então rodar cinco vezes no mesmo dia não custa cinco vezes.
+
+Dataset cumulativo é gravado com `versionado=True`: a resposta é comparada com a
+última versão em disco e **só vira arquivo novo se o conteúdo mudou**. Igual só
+atualiza `conferido_em`. É isso que mantém o disco parado num dataset rebuscado
+todo dia, e é isso que preserva o que a fonte apagar — o `coachs` já removeu uma
+passagem que tínhamos.
 
 **Nunca grave uma resposta paginada pela metade.** Arquivo em disco significa
 "assunto encerrado" para o `ja_extraido`, então uma primeira página gravada faz

@@ -62,6 +62,89 @@ trabalham sobre o conjunto de pares (liga, temporada) — independentemente de
 como esse conjunto apareceu. Virar a chave é editar três linhas, não reescrever
 o extrator.
 
+### O escopo do plano pago, decidido e medido
+
+Três decisões tomadas em 17/08/2026, registradas porque o resto do desenho
+depende delas:
+
+| decisão | escolha |
+|---|---|
+| competições | Série A, Série B, Copa do Brasil, Libertadores, Sul-Americana e os **8 estaduais principais** |
+| temporadas | 2015 a 2026, incluindo a corrente |
+| datasets cumulativos | **gravar só quando mudou, versionado** — nunca sobrescrever |
+
+Os 8 estaduais são a divisão 1, nunca A2, U20 ou Recopa, que são competições
+diferentes com id próprio. Os ids saíram de uma requisição a
+`/leagues?country=Brazil`, que devolve **109 ligas brasileiras** de uma vez:
+
+```
+ 475 Paulista A1    624 Carioca 1     629 Mineiro 1      477 Gaucho 1
+ 606 Paranaense 1   602 Baiano 1      622 Pernambucano 1 604 Catarinense 1
+  71 Serie A         72 Serie B        73 Copa do Brasil
+  13 Libertadores    11 Sul-Americana
+```
+
+**A janela de temporadas não é a mesma para todas, e supor que era inflou a
+estimativa em 46%.** O que a API realmente tem:
+
+| liga | temporadas | pares |
+|---|---|---|
+| Série A, Série B | 2015-2026 | 12 cada |
+| Copa do Brasil | 2016-2026 | 11 |
+| Libertadores, Sul-Americana | 2019-2026 | 8 cada |
+| os 8 estaduais | 2020-2026 | 7 cada |
+
+São **107 pares (liga, temporada)**, não 156. Estadual antes de 2020 não existe
+na fonte, e a Libertadores começa em 2019 — pedir 2015 ali gastaria cota para
+receber vazio.
+
+### A cobertura é declarada, não precisa ser descoberta
+
+O `SEM_DADO` foi montado gastando cota e lendo arquivos vazios — 43 requisições
+jogadas fora, como registra *Vazio não é o mesmo que faltando*. **A API declarava
+isso desde sempre**, no bloco `coverage` de cada temporada do `/leagues`, que já
+gravamos e que o `bronze_leagues` já expõe em `cobre_eventos`,
+`cobre_escalacao`, `cobre_stats_jogo`, `cobre_stats_jogador` e
+`cobre_classificacao`.
+
+A conferência contra o que medimos à mão fecha exatamente:
+
+```
+Paranaense 606    cobre_stats_jogo=false  cobre_stats_jogador=false
+Copa do Brasil    cobre_classificacao=false
+Serie A / B       tudo true
+```
+
+São os dois pares do `SEM_DADO` e o "copa não tem tabela". Então a lista
+hardcoded pode sair de cena e a fila passa a consultar a flag — que é **por liga
+e temporada**, granularidade melhor que a do `SEM_DADO`, e que funciona para
+competição que nunca vimos.
+
+**Como ler a flag, e isto importa:** `false` significa "não existe" e é seguro
+pular. `true` **não** promete completude — a Copa do Brasil tem
+`cobre_stats_jogo = true` e ainda assim 3 de 8 jogos vieram sem estatística. A
+flag elimina o desperdício certo, não a cobertura parcial.
+
+**O que ela revelou sobre os estaduais.** A conclusão registrada como "o
+Paranaense é raso na API" não é sobre o Paranaense: Mineiro, Gaúcho, Baiano,
+Catarinense e Paranaense declaram **só evento e escalação** em todas as sete
+temporadas. O Paulista A1 é a exceção, com cobertura completa desde 2020, e o
+Carioca virou completo em 2025. Série B 2015-2016 também não tem estatística, e
+a Copa do Brasil de 2016 não tem dado de jogador.
+
+Custo do backfill da onda 3 no escopo decidido, com a estimativa de jogos por
+temporada que só a onda 2 confirma:
+
+```
+pedindo os 4 datasets sempre :  70.328 requisicoes  ~9 dias a 7.500/dia
+respeitando a flag           :  60.946              ~8 dias
+economia por ler o que ja temos:  9.382  (13%)
+```
+
+Treze por cento é menos do que parece valer o esforço, e vale por outro motivo:
+a economia é **automática e vale para competição futura**. Toda vez que o escopo
+crescer, a flag já sabe a resposta que o `SEM_DADO` só saberia depois de gastar.
+
 **O ritmo também é do plano, e isso não é detalhe.** O intervalo entre chamadas
 era fixo em 6,5s, dimensionado para as 10 por minuto do Free. No plano pago,
 7.000 chamadas nesse ritmo levariam **12,8 horas**; a 300 por minuto, 26
@@ -88,8 +171,15 @@ requisição por liga-temporada em vez de 1 por jogo. Por isso o diagnóstico s�
 sugere `SEM_DADO` para os quatro datasets por jogo, que são onde o desperdício
 se acumula. A leitura continua sendo humana; a ferramenta só mostra o número.
 
-Esse comando vai ser o primeiro a rodar quando o plano pago abrir Libertadores e
-Sul-Americana, competições de cobertura desconhecida para nós.
+**Atualização de 17/08/2026: havia um caminho mais barato, e ele estava no
+payload.** Todo esse trabalho de medir vazio pode ser substituído pela flag de
+cobertura que a própria API declara em `/leagues` — ver *A cobertura é declarada,
+não precisa ser descoberta*. As 43 requisições não precisavam ter sido gastas.
+
+O `--diagnostico` continua útil, mas o papel dele muda: em vez de **descobrir** o
+que a fonte não cobre, ele passa a **conferir a flag contra a realidade**, que é
+onde o valor real está — a Copa do Brasil declara `cobre_stats_jogo = true` e
+entrega 3 de 8 jogos vazios, e só a leitura dos arquivos revela isso.
 
 ## Extraído não é o mesmo que definitivo
 
@@ -215,11 +305,47 @@ que a gente já extrai. Mesma lição do `bronze_coachs`, aplicada a um campo qu
 parecia inofensivo — e vale como aviso geral: em competição de mata-mata,
 qualquer campo de calendário é provisório até a final.
 
+### O bloqueador que faria a orquestração rodar em silêncio — RESOLVIDO
+
+Este era o mais grave de todos, e o que respondia "posso dar play e confiar?" com
+um não. Descrito em 17/08/2026 e **corrigido em 09/09/2026**; o registro fica
+porque o modo de falha é sutil e alguém pode reintroduzi-lo.
+
+A onda 3 sai de `_fixtures_de()`, que lê `data/raw/fixtures_liga/**` **do disco**
+e filtra `status.short ∈ {FT, AET, PEN}`. Junte isso ao `ja_extraido`:
+
+1. em janeiro a Série A 2026 é extraída e o arquivo grava 380 jogos, quase todos
+   com status `NS`;
+2. a onda 3 enfileira só os que já estavam encerrados **naquele instante**;
+3. o `ja_extraido` vê que o arquivo existe e nunca mais pergunta à API;
+4. os resultados das rodadas seguintes nunca entram no arquivo.
+
+Consequência: **a fila da onda 3 nunca cresce.** A execução diária roda, gasta
+perto de zero requisição, imprime "Nada pendente — data/raw completo para o
+escopo atual" e repete isso até dezembro. Sem erro, sem alarme, sem log
+suspeito — só a tela mostrando que a rodada do fim de semana não chegou.
+
+O que escondeu isso até agora: nossos `fixtures_liga` são de temporadas
+encerradas. A contagem de status nos 9 arquivos é `{FT: 1725, AET: 1, PEN: 20}`
+— **zero `NS`**. O bug nunca teve chance de aparecer, e não apareceria em nenhum
+teste que usasse os dados atuais como fixture.
+
+É por isso que `fixtures_liga` está em `temporada_aberta` na tabela de
+mutabilidade, e por isso "a temporada acabou?" é respondida pelo próprio arquivo
+(existe jogo fora de `ENCERRADO`?) e não por `seasons[].end`.
+
+**O que tranca isso agora:** `teste_fila_cresce_durante_a_temporada`, no
+`testes_extrator.py`. Ele monta um calendário sintético com 100 de 380 jogos
+encerrados, exige 400 tarefas na onda 3, vira mais 100 para `FT` e exige que a
+fila cresça para 800. Sem rede, sem cota. Um teste que falha é mais barato que
+uma temporada inteira de dados que não chegaram.
+
 ### Por onde a solução deve passar
 
-Não implementado ainda, e registrado para a decisão não recomeçar do zero. O
-`ja_extraido` precisa deixar de ser booleano de existência e passar a comparar a
-idade do arquivo — que já está gravada em `_meta.extraido_em`, sem precisar de
+**Implementado em 09/09/2026**, e o texto abaixo continua descrevendo o
+raciocínio porque ele é o que explica as escolhas. O
+`ja_extraido` deixou de ser a única palavra sobre a fila e passou a conviver com
+a validade, que compara a idade do arquivo — que já está gravada em `_meta.extraido_em`, sem precisar de
 campo novo — contra uma política declarada por dataset, do mesmo jeito que
 `SEM_DADO` e `PRIORIDADE_LIGA` já declaram as outras exceções. A política é o que
 a tabela acima descreve.
@@ -238,17 +364,49 @@ Três restrições que qualquer desenho tem que respeitar:
 
 - **Sobrescrever é perda, e o glob não perdoa acumular no lugar errado.** `data/`
   é gitignored, e o source lê `data/raw/{name}/**/*.json` — então largar o arquivo
-  antigo ao lado do novo **dentro** de `data/raw/<dataset>/` faz o bronze somar as
-  duas versões e duplicar linha. Acumular exige mudar a chave de caminho (por
-  exemplo `team=147/extraido=2026-08-17.json`, que o hive partitioning vira
-  coluna) **e** deduplicar no bronze no mesmo commit, nunca um sem o outro. A
-  alternativa é o arquivo único ficar fora do glob, como o
-  `data/snapshots/transfers-team=147-2026-08-10.json` que fizemos à mão em 17/08.
+  antigo ao lado do novo dentro do glob faz o bronze somar as duas versões. Isso
+  só é seguro se alguém deduplicar depois.
+
+  **Correção do que esta linha afirmava:** dizia que `extraido=2026-08-17.json`
+  viraria coluna pelo hive partitioning. **Não vira.** O DuckDB lê `chave=valor`
+  de componentes de DIRETÓRIO, não do nome do arquivo — medido ao implementar.
+  No layout final, `transfers/team=147/extraido=<data>.json`, o `team` vira
+  coluna e o `extraido` não. Não faz falta: a data já está em `_meta.extraido_em`,
+  que é de onde o bronze sempre a leu.
+- **Política "sempre" mais `while True` é laço infinito.** O `main()` recalcula
+  `pendentes()` a cada volta. Se a validade de `transfers` for literalmente
+  "sempre re-extrair", a tarefa volta à fila depois de salva e a execução gasta o
+  orçamento inteiro no mesmo endpoint. A validade tem que comparar contra a
+  **âncora de tempo do início da execução**, não contra "sempre".
 - **O orçamento passa a ter duas partes.** Hoje ele cobre uma fila que só
   encurta. Com re-extração ele cobre uma parcela fixa que volta toda execução, e
   a fila nova disputa o que sobra. No Free isso é apertado: 2 requisições
   cumulativas mais 3 por liga-temporada corrente já comem uma fração visível das
   100.
+
+### A garantia vem de teste, não de promessa
+
+O pedido foi "quero dar play e ter os dados corretos". Palavra de quem escreveu
+não vale nada nisso; o que vale é que **quase tudo aqui é testável sem gastar uma
+requisição**, porque a fila é função de disco e de relógio, não da rede.
+
+| o que provar | como, sem API |
+|---|---|
+| a fila cresce durante a temporada | reescrever os status de um `fixtures_liga` real para deixar só as 10 primeiras rodadas em `FT` e o resto em `NS`, salvar como temporada corrente, e afirmar que `pendentes()` tem 100 jogos × 4. Virar mais 10 rodadas e afirmar que cresceu. |
+| não há laço infinito | rodar `main()` com o `buscar` trocado por um que devolve payload falso, orçamento pequeno, e afirmar que termina e que nenhuma tarefa foi salva duas vezes na mesma execução |
+| a validade vence na hora certa | função pura com `agora` injetado; mexer no `extraido_em` de um arquivo e conferir se a tarefa aparece |
+| a conta fecha antes de gastar | `extrair.py --simular`, que imprime o que **iria** pedir, agrupado por dataset e política, com o custo total |
+
+O `--simular` é o que se olha antes de dar play: conta que não faz sentido na tela
+não vai fazer sentido na cota.
+
+**O que não dá para testar sem pagar:** a janela de acomodação pós-apito. Nossos
+jogos mais novos são de 2024 e foram extraídos em 2026 — não existe partida fresca
+para medir. Enquanto isso, carência conservadora (só enfileira jogo encerrado há
+mais de N horas), porque perder algumas horas de atualidade é reversível e gravar
+nota incompleta para sempre não é. A medição de verdade é o primeiro trabalho do
+dia 1 do plano pago: extrair um jogo recém-terminado, extrair de novo 24h depois,
+comparar.
 
 ## A ordem da fila vale meio dia
 
@@ -381,11 +539,24 @@ no dia 01, sem ninguém saber da reescrita; ela nos protegeu de um risco que nã
 havia sido descoberto. Vale como argumento a favor de decidir por princípio e não
 só por sintoma.
 
-**O Paranaense é raso na API.** Para a liga 606 os endpoints
+**Estadual é raso na API, e não só o Paranaense.** Para a liga 606 os endpoints
 `fixture_statistics` e `fixture_players` voltam **vazios** — 24 e 23 arquivos
 extraídos, nenhuma linha — e o lineup vem sem `grid`, então não há campinho
 posicionado. Só eventos e nomes de escalação existem. A Copa do Brasil vem pela
 metade: 3 de 8 jogos sem estatística, 6 de 8 sem dado de jogador.
+
+**A generalização veio depois, da flag de cobertura.** Esta seção dizia "o
+Paranaense é raso", como se fosse peculiaridade de uma competição. Consultando o
+`/leagues` das outras, o padrão é o do estadual: **Mineiro, Gaúcho, Baiano,
+Catarinense e Paranaense declaram só evento e escalação em todas as temporadas de
+2020 a 2026.** As exceções são o Paulista A1, completo desde 2020, e o Carioca,
+que virou completo em 2025.
+
+Isso muda a expectativa para o plano pago: campinho posicionado e estatística de
+jogo vão existir nos nacionais, na Libertadores e na Sul-Americana, e **não** na
+maior parte dos estaduais. Uma tela que dependa disso precisa do selo de
+"análise detalhada" e não de aviso do que falta — ver *Onde a cobertura parcial
+deve aparecer*.
 
 Nada disso é bug do pipeline: os arquivos crus estão vazios em `data/raw`. Os
 dois pares do estadual estão em `SEM_DADO` e a fila os pula — ver *Vazio não é o
@@ -803,9 +974,10 @@ sobrou depende de dinheiro ou é escolha de produto.
    cobriu apenas os jogos do Coritiba, então fechá-la deixa a estatística
    disponível em 6,8% das linhas do `gold_features_partida` — 10% mesmo no
    recorte de Série A. Feature presente em um décimo das linhas não treina nada.
-4. **Escopo maior na extração** — Libertadores, Sul-Americana, Série C, mais
-   temporadas. Rode o `--diagnostico` assim que as competições novas entrarem:
-   cada uma revelou uma particularidade própria até agora.
+4. **Escopo maior na extração** — **já decidido e medido**, ver *O escopo do plano
+   pago, decidido e medido*: 13 competições, 107 pares (liga, temporada), backfill
+   de ~61.000 requisições ou cerca de 8 dias. O reconhecimento de cobertura foi
+   feito em 17/08/2026 e custou 3 requisições.
 
    Correção do que esta linha dizia antes: **"o `extrair.py` já está preparado"
    era otimista demais.** O mecanismo das ondas é, de fato, indiferente a como o
@@ -815,6 +987,12 @@ sobrou depende de dinheiro ou é escolha de produto.
    transferências), e `PLANOS["pago"]["temporadas"]` para em 2024 (não alcança a
    temporada corrente). São três linhas de conserto, não uma reescrita — mas
    precisam ser feitas antes, não descobertas depois.
+
+   E o modo `ligas` não expressa o que se quer de verdade. "Todas as ligas que
+   esses clubes disputam" é um **fechamento**: das competições saem os times, dos
+   times saem outras competições. Hoje só existe lista fixa. O caminho barato é
+   `/leagues?team={id}`, uma requisição por clube, que devolve toda competição
+   daquele clube — o fechamento sai medido em vez de suposto.
 5. **Produto.** A lacuna mais visível é **comparar dois clubes lado a lado** —
    usa a largura da base, então vale para os 153 times sem ressalva de amostra.
    Depois disso, o que sobra no gold sem consumidor são colunas soltas

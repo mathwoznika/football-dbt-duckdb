@@ -7,6 +7,7 @@ Regra da casa: aqui ninguem interpreta dado. A resposta e gravada como veio,
 inteira. Tratar custa zero depois; buscar de novo custa cota e dias de espera.
 """
 
+import hashlib
 import json
 import os
 import time
@@ -177,35 +178,137 @@ def _buscar_pagina(endpoint, params, aceita_paginas=False):
 
 
 def arquivo_de(dataset, caminho):
-    """data/raw/<dataset>/<caminho>.json"""
+    """data/raw/<dataset>/<caminho>.json — layout de dataset que nao versiona."""
     return RAW / dataset / f"{caminho}.json"
 
 
+def pasta_de(dataset, caminho):
+    """data/raw/<dataset>/<caminho>/ — layout de dataset versionado.
+
+    Dataset cumulativo (transfers, coachs) guarda uma versao por dia em que o
+    conteudo MUDOU, e nao um arquivo unico sobrescrito. O nome do arquivo e
+    `extraido=<data>.json`, entao o hive partitioning do DuckDB transforma a
+    data numa coluna e o bronze le todas as versoes de graca.
+    """
+    return RAW / dataset / caminho
+
+
+def versoes(dataset, caminho):
+    """Arquivos que existem para esta chave logica, do mais antigo ao mais novo.
+
+    Cobre os dois layouts: o arquivo unico e a pasta versionada. Devolver os dois
+    deixa a migracao ser incremental — nada quebra enquanto o dataset ainda nao
+    virou versionado.
+    """
+    achados = []
+    unico = arquivo_de(dataset, caminho)
+    if unico.is_file() and unico.stat().st_size > 0:
+        achados.append(unico)
+    pasta = pasta_de(dataset, caminho)
+    if pasta.is_dir():
+        achados += [a for a in pasta.glob("extraido=*.json") if a.stat().st_size > 0]
+    return sorted(achados)
+
+
 def ja_extraido(dataset, caminho):
-    """Arquivo em disco significa cota ja gasta nesse dado — nao busca de novo."""
-    arquivo = arquivo_de(dataset, caminho)
-    return arquivo.exists() and arquivo.stat().st_size > 0
+    """Existe alguma versao em disco?
+
+    ATENCAO: isto responde "ja gastamos cota nisto alguma vez", que NAO e o
+    mesmo que "esta atualizado". Quem decide se vale rebuscar e a politica de
+    validade no extrair.py, que usa o conferido_em abaixo. Ver "Extraido nao e o
+    mesmo que definitivo" no contexto.md.
+    """
+    return bool(versoes(dataset, caminho))
 
 
-def salvar_raw(dataset, caminho, endpoint, params, payload):
-    """Grava a resposta inteira mais um bloco com o contexto da extracao."""
-    arquivo = arquivo_de(dataset, caminho)
+def conferido_em(dataset, caminho):
+    """Quando perguntamos a API por este dado pela ultima vez, ou None.
+
+    E `conferido_em` e nao `extraido_em` de proposito, e a diferenca importa:
+    quando a resposta vem igual a que ja temos, nao gravamos versao nova — so
+    anotamos que conferimos. Usar `extraido_em` para medir validade faria o dado
+    parecer velho para sempre e a fila pediria de novo todo dia sem parar.
+    """
+    ultimo = None
+    for arquivo in versoes(dataset, caminho):
+        meta = json.loads(arquivo.read_text(encoding="utf-8")).get("_meta", {})
+        quando = meta.get("conferido_em") or meta.get("extraido_em")
+        if not quando:
+            continue
+        instante = datetime.fromisoformat(quando)
+        if ultimo is None or instante > ultimo:
+            ultimo = instante
+    return ultimo
+
+
+def _impressao(payload):
+    """Hash do conteudo que interessa, para saber se a resposta mudou.
+
+    So o bloco `response` entra. O envelope traz `results` e `paging`, que
+    acompanham o conteudo, mas tambem carimbos que mudam sem o dado mudar — e
+    comparar carimbo geraria versao nova todo dia, que e exatamente o que a
+    deteccao de mudanca existe para evitar.
+    """
+    corpo = json.dumps(payload.get("response"), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(corpo.encode("utf-8")).hexdigest()
+
+
+def _gravar(arquivo, documento):
+    """Escreve num temporario e renomeia.
+
+    Um Ctrl+C no meio da gravacao nao pode deixar arquivo pela metade, que a
+    proxima execucao leria como pronto.
+    """
     arquivo.parent.mkdir(parents=True, exist_ok=True)
-
-    documento = {
-        "_meta": {
-            "dataset": dataset,
-            "endpoint": endpoint,
-            "params": params,
-            "extraido_em": datetime.now(timezone.utc).isoformat(),
-        },
-        # o envelope da API entra inteiro: "paging" e "results" sao a prova
-        # de que a resposta veio completa
-        **payload,
-    }
-
-    # escreve num temporario e renomeia: um Ctrl+C no meio da gravacao nao pode
-    # deixar um arquivo pela metade, que a proxima execucao leria como pronto
     temporario = arquivo.with_suffix(".json.tmp")
     temporario.write_text(json.dumps(documento, ensure_ascii=False), encoding="utf-8")
     temporario.replace(arquivo)
+
+
+def salvar_raw(dataset, caminho, endpoint, params, payload, versionado=False):
+    """Grava a resposta inteira mais um bloco com o contexto da extracao.
+
+    Com `versionado=False` (o padrao) o comportamento e o de sempre: um arquivo
+    por chave, sobrescrito.
+
+    Com `versionado=True` a resposta e comparada com a ultima versao em disco:
+
+      conteudo igual     -> NAO grava versao nova; so anota `conferido_em` na
+                            que ja existe. E o caso comum, e e o que impede o
+                            disco de crescer sem limite num dataset que
+                            rebuscamos todo dia.
+      conteudo diferente -> grava `extraido=<hoje>.json` ao lado das anteriores.
+                            A versao velha PERMANECE, porque a fonte apaga dado:
+                            o coachs ja removeu uma passagem que tinhamos. Ver
+                            "O requisito e fidelidade ao presente SEM perda".
+
+    Devolve True se gravou conteudo novo, False se so confirmou o que ja havia.
+    """
+    agora = datetime.now(timezone.utc).isoformat()
+    meta = {
+        "dataset": dataset,
+        "endpoint": endpoint,
+        "params": params,
+        "extraido_em": agora,
+        "conferido_em": agora,
+    }
+    # o envelope da API entra inteiro: "paging" e "results" sao a prova de que a
+    # resposta veio completa
+    documento = {"_meta": meta, **payload}
+
+    if not versionado:
+        _gravar(arquivo_de(dataset, caminho), documento)
+        return True
+
+    anteriores = versoes(dataset, caminho)
+    if anteriores:
+        recente = anteriores[-1]
+        atual = json.loads(recente.read_text(encoding="utf-8"))
+        if _impressao(atual) == _impressao(payload):
+            atual.setdefault("_meta", {})["conferido_em"] = agora
+            _gravar(recente, atual)
+            return False
+
+    dia = datetime.now(timezone.utc).date().isoformat()
+    _gravar(pasta_de(dataset, caminho) / f"extraido={dia}.json", documento)
+    return True
